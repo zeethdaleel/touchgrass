@@ -1,4 +1,4 @@
-"""Minimal main window: webcam preview, EAR, blink count and monitoring status."""
+"""Main window: webcam preview, EAR, blink count, monitoring status and the grass scene."""
 
 from typing import Optional
 
@@ -10,12 +10,14 @@ from PyQt5.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 import config
 from camera.camera_worker import CameraWorker, FrameResult, Status
+from graphics.grass_widget import GrassWidget, growth_from_wellness
 
 # Status text carries the meaning; it is never conveyed by colour alone (NFR-017).
 _STATUS_LABELS = {
@@ -81,16 +83,85 @@ class MainWindow(QMainWindow):
         privacy = QLabel("Camera frames are processed on this computer and are never saved or sent.")
         privacy.setWordWrap(True)
 
-        layout = QVBoxLayout()
-        layout.addWidget(self._video)
-        layout.addLayout(stats)
-        layout.addWidget(self._detail)
-        layout.addLayout(buttons)
-        layout.addWidget(privacy)
+        monitor_column = QVBoxLayout()
+        monitor_column.addWidget(self._video)
+        monitor_column.addLayout(stats)
+        monitor_column.addWidget(self._detail)
+        monitor_column.addLayout(buttons)
+        monitor_column.addWidget(privacy)
+
+        layout = QHBoxLayout()
+        layout.addLayout(monitor_column)
+        layout.addLayout(self._build_grass_panel(), 1)
 
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
+
+    def _build_grass_panel(self) -> QVBoxLayout:
+        """Grass scene with simulated controls. The scene is independent of the camera."""
+        self._grass = GrassWidget()
+        self._grass.setMinimumSize(420, config.CAMERA_HEIGHT)
+
+        self._wellness_slider, self._wellness_label = self._make_slider(0, 100, config.GRASS_DEMO_WELLNESS)
+        self._density_slider, self._density_label = self._make_slider(
+            0, int(config.GRASS_MAX_DENSITY * 100), int(config.GRASS_DEFAULT_DENSITY * 100)
+        )
+        self._height_slider, self._height_label = self._make_slider(
+            20, 150, int(config.GRASS_DEFAULT_HEIGHT_SCALE * 100)
+        )
+        self._wellness_slider.valueChanged.connect(self._on_wellness_changed)
+        self._density_slider.valueChanged.connect(self._on_density_changed)
+        self._height_slider.valueChanged.connect(self._on_height_changed)
+
+        controls = QGridLayout()
+        for row, (caption, slider, label) in enumerate(
+            (
+                ("Simulated wellness", self._wellness_slider, self._wellness_label),
+                ("Grass density", self._density_slider, self._density_label),
+                ("Grass height", self._height_slider, self._height_label),
+            )
+        ):
+            controls.addWidget(QLabel(caption), row, 0)
+            controls.addWidget(slider, row, 1)
+            controls.addWidget(label, row, 2)
+        controls.setColumnStretch(1, 1)
+
+        note = QLabel("Demo controls. Wellness is simulated and not yet connected to the camera.")
+        note.setWordWrap(True)
+
+        column = QVBoxLayout()
+        column.addWidget(self._grass, 1)
+        column.addLayout(controls)
+        column.addWidget(note)
+
+        # Apply initial values (the grass eases in from zero when the window opens).
+        self._on_wellness_changed(self._wellness_slider.value())
+        self._on_density_changed(self._density_slider.value())
+        self._on_height_changed(self._height_slider.value())
+        return column
+
+    @staticmethod
+    def _make_slider(low: int, high: int, value: int):
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(low, high)
+        slider.setValue(value)
+        label = QLabel()
+        label.setMinimumWidth(48)
+        return slider, label
+
+    def _on_wellness_changed(self, value: int) -> None:
+        growth = growth_from_wellness(value)
+        self._grass.set_growth(growth)
+        self._wellness_label.setText(f"{value}")
+
+    def _on_density_changed(self, value: int) -> None:
+        self._grass.set_density(value / 100.0)
+        self._density_label.setText(f"{value}%")
+
+    def _on_height_changed(self, value: int) -> None:
+        self._grass.set_height_scale(value / 100.0)
+        self._height_label.setText(f"{value}%")
 
     # --- Monitoring control --------------------------------------------------
     @property
