@@ -1,10 +1,10 @@
 """Qt widget that animates a GrassScene.
 
 The widget runs its own repaint timer on the GUI thread. It is independent of
-the camera worker: it only receives a growth value through ``set_growth``.
+the camera worker and of wellness scoring: it only receives a growth value through
+``set_growth`` (eased) or ``set_growth_immediately``.
 """
 
-import math
 import time
 
 from PyQt5.QtCore import Qt, QTimer
@@ -13,17 +13,9 @@ from PyQt5.QtWidgets import QWidget
 
 import config
 from graphics.grass_scene import GrassScene
+from graphics.growth import GrowthSmoother
 
 _MAX_FRAME_DT_S = 0.1  # Avoid a jump after the window was hidden or the app stalled.
-
-
-def growth_from_wellness(wellness: float) -> float:
-    """Placeholder mapping from a simulated wellness value (0 poor .. 100 good) to growth 0..1.
-
-    Better wellness means less grass. This is not a wellness calculation. The
-    real evaluator will replace the input in a later milestone.
-    """
-    return max(0.0, min(1.0, 1.0 - wellness / 100.0))
 
 
 class GrassWidget(QWidget):
@@ -52,8 +44,7 @@ class GrassWidget(QWidget):
             config.GRASS_GROUND_SHADOW_ALPHA if ground_shadow_alpha is None else ground_shadow_alpha
         )
         self._last_paint_region = None
-        self._growth_target = 0.0
-        self._growth = 0.0
+        self._smoother = GrowthSmoother()
         self._density = config.GRASS_DEFAULT_DENSITY
         self._height_scale = config.GRASS_DEFAULT_HEIGHT_SCALE
         self._draw_background = config.GRASS_DRAW_BACKGROUND
@@ -70,11 +61,11 @@ class GrassWidget(QWidget):
     @property
     def growth(self) -> float:
         """Growth level currently displayed (eased toward the target)."""
-        return self._growth
+        return self._smoother.value
 
     @property
     def growth_target(self) -> float:
-        return self._growth_target
+        return self._smoother.target
 
     @property
     def scene(self) -> GrassScene:
@@ -82,12 +73,17 @@ class GrassWidget(QWidget):
 
     def set_growth(self, value: float) -> None:
         """Set the target growth (0..1). The displayed level eases toward it."""
-        self._growth_target = max(0.0, min(1.0, value))
+        self._smoother.set_target(value)
 
-    def set_growth_immediately(self, value: float) -> None:
-        self.set_growth(value)
-        self._growth = self._growth_target
-        self._request_repaint()
+    def set_growth_immediately(self, value: float, repaint: bool = True) -> None:
+        """Show a growth level now, with no easing.
+
+        Pass ``repaint=False`` when the caller updates the level every frame and the
+        widget's own timer already repaints, to avoid doubling the paint work.
+        """
+        self._smoother.set_value(value)
+        if repaint:
+            self._request_repaint()
 
     def set_density(self, value: float) -> None:
         self._density = max(0.0, min(config.GRASS_MAX_DENSITY, value))
@@ -105,13 +101,7 @@ class GrassWidget(QWidget):
         """Advance animation time and growth easing by ``dt`` seconds, then repaint."""
         dt = max(0.0, dt)
         self._time_s += dt
-        tau = config.GRASS_GROWTH_SMOOTHING_S
-        if tau <= 0.0:
-            self._growth = self._growth_target
-        else:
-            self._growth += (self._growth_target - self._growth) * (1.0 - math.exp(-dt / tau))
-            if abs(self._growth_target - self._growth) < 1e-4:
-                self._growth = self._growth_target
+        self._smoother.advance(dt)
         self._request_repaint()
 
     def _paint_region(self):
@@ -179,7 +169,7 @@ class GrassWidget(QWidget):
             width,
             height,
             self._time_s,
-            self._growth,
+            self._smoother.value,
             self._density,
             self._height_scale,
         )

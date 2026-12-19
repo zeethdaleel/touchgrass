@@ -1,12 +1,14 @@
-"""Main window: webcam preview, EAR, blink count, monitoring status and the grass scene."""
+"""Main window: webcam preview, blink data, wellness assessment and the grass scene."""
 
+import time
 from typing import Optional
 
-from PyQt5.QtCore import Qt, pyqtSlot
+from PyQt5.QtCore import Qt, QTimer, pyqtSlot
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QCheckBox,
     QGridLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -18,8 +20,12 @@ from PyQt5.QtWidgets import (
 
 import config
 from camera.camera_worker import CameraWorker, FrameResult, Status
-from graphics.grass_widget import GrassWidget, growth_from_wellness
+from graphics.grass_widget import GrassWidget
+from graphics.growth import GrowthSmoother
 from ui.overlay import OverlayWindow, overlay_supported, platform_notes
+from ui.wellness_panel import WellnessPanel, reserve_lines
+from wellness.evaluator import growth_from_score
+from wellness.models import WellnessSnapshot
 
 # Status text carries the meaning; it is never conveyed by colour alone (NFR-017).
 _STATUS_LABELS = {
@@ -32,6 +38,7 @@ _STATUS_LABELS = {
 
 _WORKER_STOP_TIMEOUT_MS = 5000
 _UNAVAILABLE = "\u2014"  # Shown instead of a value when no measurement exists.
+_MAX_GROWTH_STEP_S = 0.1  # Longest time step for growth easing (guards against stalls).
 
 
 class MainWindow(QMainWindow):
@@ -40,8 +47,18 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(config.WINDOW_TITLE)
         self._worker: Optional[CameraWorker] = None
         self._overlay: Optional[OverlayWindow] = None  # Created the first time it is shown.
+        self._snapshot: Optional[WellnessSnapshot] = None
+        # One eased growth value feeds the preview and the overlay, so they always match.
+        self._growth = GrowthSmoother()
+        self._last_growth_tick = time.monotonic()
         self._build_ui()
         self._set_idle_state(Status.STOPPED, "Monitoring is stopped.")
+
+        self._growth_timer = QTimer(self)
+        self._growth_timer.setTimerType(Qt.PreciseTimer)
+        self._growth_timer.setInterval(max(1, round(1000 / max(config.GRASS_FPS, 1))))
+        self._growth_timer.timeout.connect(self._tick_growth)
+        self._growth_timer.start()
 
     # --- Layout --------------------------------------------------------------
     def _build_ui(self) -> None:
@@ -95,32 +112,31 @@ class MainWindow(QMainWindow):
 
         layout = QHBoxLayout()
         layout.addLayout(monitor_column)
-        layout.addLayout(self._build_grass_panel(), 1)
+        layout.addLayout(self._build_wellness_column(), 1)
 
         central = QWidget()
         central.setLayout(layout)
         self.setCentralWidget(central)
 
-    def _build_grass_panel(self) -> QVBoxLayout:
-        """Grass scene with simulated controls. The scene is independent of the camera."""
-        self._grass = GrassWidget()
-        self._grass.setMinimumSize(420, config.CAMERA_HEIGHT)
+    def _build_wellness_column(self) -> QVBoxLayout:
+        """Wellness panel, grass scene, grass settings, overlay switch and the demo-mode group."""
+        self._wellness_panel = WellnessPanel()
 
-        self._wellness_slider, self._wellness_label = self._make_slider(0, 100, config.GRASS_DEMO_WELLNESS)
+        self._grass = GrassWidget()
+        self._grass.setMinimumSize(420, 170)
+
         self._density_slider, self._density_label = self._make_slider(
             0, int(config.GRASS_MAX_DENSITY * 100), int(config.GRASS_DEFAULT_DENSITY * 100)
         )
         self._height_slider, self._height_label = self._make_slider(
             20, 150, int(config.GRASS_DEFAULT_HEIGHT_SCALE * 100)
         )
-        self._wellness_slider.valueChanged.connect(self._on_wellness_changed)
         self._density_slider.valueChanged.connect(self._on_density_changed)
         self._height_slider.valueChanged.connect(self._on_height_changed)
 
         controls = QGridLayout()
         for row, (caption, slider, label) in enumerate(
             (
-                ("Simulated wellness", self._wellness_slider, self._wellness_label),
                 ("Grass density", self._density_slider, self._density_label),
                 ("Grass height", self._height_slider, self._height_label),
             )
@@ -130,24 +146,39 @@ class MainWindow(QMainWindow):
             controls.addWidget(label, row, 2)
         controls.setColumnStretch(1, 1)
 
-        note = QLabel("Demo controls. Wellness is simulated and not yet connected to the camera.")
-        note.setWordWrap(True)
-
         self._overlay_checkbox = QCheckBox("Show grass overlay on the desktop")
         self._overlay_checkbox.setEnabled(overlay_supported())
         self._overlay_checkbox.toggled.connect(self._on_overlay_toggled)
         overlay_note = QLabel(platform_notes())
-        overlay_note.setWordWrap(True)
+        reserve_lines(overlay_note, 2 if overlay_supported() else 4)
+
+        # Demo mode: simulated input, clearly separated from the live assessment.
+        self._demo_group = QGroupBox("Demo mode (simulated wellness)")
+        self._demo_group.setCheckable(True)
+        self._demo_group.setChecked(False)
+        self._demo_slider, self._demo_label = self._make_slider(0, 100, config.WELLNESS_DEMO_DEFAULT)
+        self._demo_slider.valueChanged.connect(self._on_demo_value_changed)
+        demo_note = QLabel("The grass follows this simulated score instead of your webcam. Measurements are unchanged.")
+        reserve_lines(demo_note, 2)
+        demo_row = QHBoxLayout()
+        demo_row.addWidget(QLabel("Simulated score"))
+        demo_row.addWidget(self._demo_slider, 1)
+        demo_row.addWidget(self._demo_label)
+        demo_layout = QVBoxLayout(self._demo_group)
+        demo_layout.addLayout(demo_row)
+        demo_layout.addWidget(demo_note)
+        self._demo_group.toggled.connect(self._on_demo_toggled)
+        self._demo_label.setText(str(self._demo_slider.value()))
 
         column = QVBoxLayout()
+        column.addWidget(self._wellness_panel)
         column.addWidget(self._grass, 1)
         column.addLayout(controls)
-        column.addWidget(note)
         column.addWidget(self._overlay_checkbox)
         column.addWidget(overlay_note)
+        column.addWidget(self._demo_group)
 
-        # Apply initial values (the grass eases in from zero when the window opens).
-        self._on_wellness_changed(self._wellness_slider.value())
+        # Apply initial values (the grass grows in from zero when there is something to show).
         self._on_density_changed(self._density_slider.value())
         self._on_height_changed(self._height_slider.value())
         return column
@@ -161,15 +192,39 @@ class MainWindow(QMainWindow):
         label.setMinimumWidth(48)
         return slider, label
 
+    # --- Grass: shared growth, density, height ---------------------------------
     def _grass_views(self):
         """The preview and, once created, the overlay. Both follow the same controls."""
         return (self._grass,) if self._overlay is None else (self._grass, self._overlay)
 
-    def _on_wellness_changed(self, value: int) -> None:
-        growth = growth_from_wellness(value)
+    @property
+    def demo_mode(self) -> bool:
+        return self._demo_group.isChecked()
+
+    def _simulated_score(self) -> float:
+        return float(self._demo_slider.value())
+
+    def _update_growth_target(self) -> None:
+        """Choose what the grass follows: demo value, live wellness, or nothing."""
+        if self.demo_mode:
+            growth = growth_from_score(self._simulated_score())
+        elif self._snapshot is not None and self._is_monitoring:
+            growth = self._snapshot.growth
+        else:
+            growth = 0.0  # No assessment, so no grass.
+        self._growth.set_target(growth)
+
+    def _tick_growth(self, dt: Optional[float] = None) -> None:
+        """Ease the shared growth value and show it on every view."""
+        if dt is None:
+            now = time.monotonic()
+            dt = now - self._last_growth_tick
+            self._last_growth_tick = now
+        value = self._growth.advance(min(dt, _MAX_GROWTH_STEP_S))
         for view in self._grass_views():
-            view.set_growth(growth)
-        self._wellness_label.setText(f"{value}")
+            if view.growth != value:
+                # Each view's own timer repaints, so do not request a second paint here.
+                view.set_growth_immediately(value, repaint=False)
 
     def _on_density_changed(self, value: int) -> None:
         for view in self._grass_views():
@@ -181,13 +236,43 @@ class MainWindow(QMainWindow):
             view.set_height_scale(value / 100.0)
         self._height_label.setText(f"{value}%")
 
+    # --- Demo mode -----------------------------------------------------------
+    def _on_demo_toggled(self, checked: bool) -> None:
+        self._wellness_panel.set_demo(checked)
+        self._refresh_wellness_panel()
+        self._update_growth_target()
+
+    def _on_demo_value_changed(self, value: int) -> None:
+        self._demo_label.setText(str(value))
+        if self.demo_mode:
+            self._refresh_wellness_panel()
+            self._update_growth_target()
+
+    # --- Wellness display ----------------------------------------------------
+    def _refresh_wellness_panel(self, message: Optional[str] = None) -> None:
+        if self._snapshot is not None and self._is_monitoring:
+            self._wellness_panel.show_snapshot(
+                self._snapshot, self._simulated_score() if self.demo_mode else None
+            )
+        elif self.demo_mode:
+            self._wellness_panel.show_simulated(self._simulated_score())
+        else:
+            self._wellness_panel.clear(message or "Monitoring is stopped. Start monitoring for an assessment.")
+
+    @pyqtSlot(object)
+    def _on_wellness(self, snapshot: WellnessSnapshot) -> None:
+        if self._worker is None:  # A late snapshot queued before the worker was stopped.
+            return
+        self._snapshot = snapshot
+        self._refresh_wellness_panel()
+        self._update_growth_target()
+
     # --- Desktop overlay -----------------------------------------------------
     def _ensure_overlay(self) -> OverlayWindow:
         if self._overlay is None:
             overlay = OverlayWindow()
-            # Start from the preview's current state so the two views match.
-            overlay.set_growth(self._grass.growth_target)
-            overlay.set_growth_immediately(self._grass.growth)
+            # Start from the shared growth level so the two views match from the first frame.
+            overlay.set_growth_immediately(self._growth.value)
             overlay.set_density(self._density_slider.value() / 100.0)
             overlay.set_height_scale(self._height_slider.value() / 100.0)
             self._overlay = overlay
@@ -220,13 +305,16 @@ class MainWindow(QMainWindow):
     def start_monitoring(self) -> None:
         if self._is_monitoring:
             return
+        self._snapshot = None
         self._worker = CameraWorker(self)
         self._worker.frame_ready.connect(self._on_frame)
         self._worker.status_changed.connect(self._on_status)
+        self._worker.wellness_changed.connect(self._on_wellness)
         self._worker.finished.connect(self._on_worker_finished)
         self._ear_value.setText(_UNAVAILABLE)
         self._blink_value.setText("0")
         self._toggle_button.setText("Stop monitoring")
+        self._refresh_wellness_panel("Starting. The first reading follows shortly.")
         self._worker.start()
 
     def stop_monitoring(self) -> None:
@@ -290,11 +378,22 @@ class MainWindow(QMainWindow):
         self._toggle_button.setText("Start monitoring")
         self._video.setPixmap(QPixmap())
         self._video.setText("Camera is off")
+        # The monitoring session is over: drop its wellness data. Without an assessment the
+        # grass eases back to nothing (unless demo mode is on).
+        self._snapshot = None
+        self._refresh_wellness_panel(
+            "Stopped by an error. No wellness data."
+            if status == Status.ERROR
+            else None
+        )
+        self._update_growth_target()
 
     # --- Shutdown ------------------------------------------------------------
     def shutdown(self) -> None:
         """Release the camera and close the overlay. Safe to call more than once."""
         self.stop_monitoring()
+        if hasattr(self, "_growth_timer"):
+            self._growth_timer.stop()
         if self._overlay is not None:
             self._overlay.shutdown()
             self._overlay = None

@@ -17,6 +17,7 @@ from PyQt5.QtGui import QImage
 import config
 from camera.blink import BlinkDetector, mean_ear
 from camera.landmarks import EyePoints, FaceLandmarkDetector, LandmarkerInitError
+from wellness.monitor import WellnessMonitor
 
 
 class Status:
@@ -46,6 +47,7 @@ class FrameResult:
 class CameraWorker(QThread):
     frame_ready = pyqtSignal(object)           # FrameResult
     status_changed = pyqtSignal(str, str)      # Status value, human-readable detail
+    wellness_changed = pyqtSignal(object)      # wellness.models.WellnessSnapshot (immutable)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -118,9 +120,13 @@ class CameraWorker(QThread):
     def _process_frames(self, capture, detector: FaceLandmarkDetector) -> None:
         blinks = BlinkDetector()
         min_interval = 1.0 / max(config.PROCESSING_FPS, 1)
+        wellness_interval = 1.0 / max(config.WELLNESS_UPDATE_HZ, 0.1)
         failures = 0
         start = time.monotonic()
         next_frame_time = start
+        # One monitor per monitoring session: stopping and restarting begins a fresh session.
+        wellness = WellnessMonitor(start)
+        next_wellness_time = start
 
         while not self._stop_event.is_set():
             if self._reset_event.is_set():
@@ -148,7 +154,11 @@ class CameraWorker(QThread):
 
             eyes = detector.detect(rgb, int((now - start) * 1000))
             ear = mean_ear(eyes.left, eyes.right) if eyes is not None else None
-            blinks.update(ear, now)
+            blinked = blinks.update(ear, now)
+            wellness.update(now, ear is not None, blinked)
+            if now >= next_wellness_time:
+                next_wellness_time = now + wellness_interval
+                self.wellness_changed.emit(wellness.snapshot())
 
             if ear is None:
                 self._emit_status(Status.NO_FACE, "No face detected. Face the camera.")

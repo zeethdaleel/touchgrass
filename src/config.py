@@ -93,8 +93,48 @@ OVERLAY_USE_AVAILABLE_GEOMETRY = True   # Stay inside panels/docks; False covers
 # Only use it if the normal always-on-top hint does not work on your desktop.
 OVERLAY_BYPASS_WINDOW_MANAGER = False
 
-# Placeholder simulated wellness value used by the demo slider until the evaluator exists.
-GRASS_DEMO_WELLNESS = 50          # 0 (poor) .. 100 (good).
+# --- Wellness monitoring -----------------------------------------------------
+# Heuristic, approximate settings. They are not clinically validated.
+WELLNESS_UPDATE_HZ = 4            # How often the worker sends a wellness snapshot to the UI.
+
+# Blink rate (blinks per minute), measured only while a face is tracked.
+BLINK_RATE_WINDOW_S = 60.0        # Rolling window for the rate.
+BLINK_RATE_MIN_OBSERVED_S = 30.0  # Tracked time needed before a rate is reported.
+BLINK_TRACKING_GRACE_S = 3.0      # Ignore this long after a face is found (unstable landmarks).
+BLINK_MAX_FRAME_GAP_S = 1.0       # A longer gap between frames counts as at most this much.
+BLINK_RESET_ABSENCE_S = 30.0      # Face missing this long: discard the window and start again.
+BLINK_RATE_SMOOTHING_S = 8.0      # Time constant of the rate smoothing.
+BLINK_HOLD_S = 10.0               # After the face is lost, keep the last blink score this long.
+
+# Rate thresholds (blinks/min) and the sustained-low detector (with hysteresis).
+BLINK_RATE_GOOD = 15.0            # At or above: blink score 100.
+BLINK_RATE_POOR = 5.0             # At or below: blink score 0 (linear in between).
+BLINK_LOW_THRESHOLD = 9.0         # Below this the rate counts as low.
+BLINK_LOW_RECOVER_THRESHOLD = 11.0  # Must reach this to leave "sustained low".
+BLINK_LOW_SUSTAIN_S = 30.0        # Low for this long (tracked time) = sustained low.
+BLINK_LOW_RECOVER_S = 15.0        # At/above the recover threshold this long = recovered.
+BLINK_SUSTAINED_LOW_SCORE_CAP = 35.0  # Blink score cannot exceed this during sustained low.
+
+# Monitoring session (this TouchGrass session only, not system-wide screen time).
+SESSION_FULL_SCORE_MIN = 20.0     # Uninterrupted minutes up to here: session score 100.
+SESSION_ZERO_SCORE_MIN = 90.0     # Uninterrupted minutes from here: session score 0.
+SESSION_BREAK_ABSENCE_S = 120.0   # Face absent this long counts as a break (resets the timer).
+
+# Overall score: weighted mean of the indicators that are available.
+WELLNESS_WEIGHT_BLINK = 0.6
+WELLNESS_WEIGHT_SESSION = 0.4
+WELLNESS_FALL_TAU_S = 15.0        # Score falls toward a worse value with this time constant.
+WELLNESS_RISE_TAU_S = 30.0        # Score recovers more slowly.
+WELLNESS_MAX_STEP_S = 2.0         # Longest time step used when smoothing (guards against stalls).
+WELLNESS_LABEL_GOOD = 70.0        # Overall score at or above: "Good".
+WELLNESS_LABEL_FAIR = 40.0        # At or above: "Fair"; below: "Low".
+
+# Grass growth from the overall score: none at/above NONE_ABOVE, full at/below FULL_BELOW.
+WELLNESS_GRASS_NONE_ABOVE = 85.0
+WELLNESS_GRASS_FULL_BELOW = 25.0
+
+# Demo mode only: starting value of the simulated wellness slider.
+WELLNESS_DEMO_DEFAULT = 50
 
 # --- Interface ---------------------------------------------------------------
 WINDOW_TITLE = "TouchGrass"
