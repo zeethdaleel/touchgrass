@@ -5,6 +5,7 @@ from typing import Optional
 from PyQt5.QtCore import Qt, pyqtSlot
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
+    QCheckBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -18,6 +19,7 @@ from PyQt5.QtWidgets import (
 import config
 from camera.camera_worker import CameraWorker, FrameResult, Status
 from graphics.grass_widget import GrassWidget, growth_from_wellness
+from ui.overlay import OverlayWindow, overlay_supported, platform_notes
 
 # Status text carries the meaning; it is never conveyed by colour alone (NFR-017).
 _STATUS_LABELS = {
@@ -37,6 +39,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(config.WINDOW_TITLE)
         self._worker: Optional[CameraWorker] = None
+        self._overlay: Optional[OverlayWindow] = None  # Created the first time it is shown.
         self._build_ui()
         self._set_idle_state(Status.STOPPED, "Monitoring is stopped.")
 
@@ -130,10 +133,18 @@ class MainWindow(QMainWindow):
         note = QLabel("Demo controls. Wellness is simulated and not yet connected to the camera.")
         note.setWordWrap(True)
 
+        self._overlay_checkbox = QCheckBox("Show grass overlay on the desktop")
+        self._overlay_checkbox.setEnabled(overlay_supported())
+        self._overlay_checkbox.toggled.connect(self._on_overlay_toggled)
+        overlay_note = QLabel(platform_notes())
+        overlay_note.setWordWrap(True)
+
         column = QVBoxLayout()
         column.addWidget(self._grass, 1)
         column.addLayout(controls)
         column.addWidget(note)
+        column.addWidget(self._overlay_checkbox)
+        column.addWidget(overlay_note)
 
         # Apply initial values (the grass eases in from zero when the window opens).
         self._on_wellness_changed(self._wellness_slider.value())
@@ -150,18 +161,50 @@ class MainWindow(QMainWindow):
         label.setMinimumWidth(48)
         return slider, label
 
+    def _grass_views(self):
+        """The preview and, once created, the overlay. Both follow the same controls."""
+        return (self._grass,) if self._overlay is None else (self._grass, self._overlay)
+
     def _on_wellness_changed(self, value: int) -> None:
         growth = growth_from_wellness(value)
-        self._grass.set_growth(growth)
+        for view in self._grass_views():
+            view.set_growth(growth)
         self._wellness_label.setText(f"{value}")
 
     def _on_density_changed(self, value: int) -> None:
-        self._grass.set_density(value / 100.0)
+        for view in self._grass_views():
+            view.set_density(value / 100.0)
         self._density_label.setText(f"{value}%")
 
     def _on_height_changed(self, value: int) -> None:
-        self._grass.set_height_scale(value / 100.0)
+        for view in self._grass_views():
+            view.set_height_scale(value / 100.0)
         self._height_label.setText(f"{value}%")
+
+    # --- Desktop overlay -----------------------------------------------------
+    def _ensure_overlay(self) -> OverlayWindow:
+        if self._overlay is None:
+            overlay = OverlayWindow()
+            # Start from the preview's current state so the two views match.
+            overlay.set_growth(self._grass.growth_target)
+            overlay.set_growth_immediately(self._grass.growth)
+            overlay.set_density(self._density_slider.value() / 100.0)
+            overlay.set_height_scale(self._height_slider.value() / 100.0)
+            self._overlay = overlay
+        return self._overlay
+
+    def set_overlay_visible(self, visible: bool) -> None:
+        """Show or hide the desktop overlay (keeps the checkbox in step)."""
+        self._overlay_checkbox.setChecked(visible)
+
+    def _on_overlay_toggled(self, checked: bool) -> None:
+        if checked and not overlay_supported():
+            self._overlay_checkbox.setChecked(False)
+            return
+        if checked:
+            self._ensure_overlay().show_overlay()
+        elif self._overlay is not None:
+            self._overlay.hide_overlay()
 
     # --- Monitoring control --------------------------------------------------
     @property
@@ -248,7 +291,17 @@ class MainWindow(QMainWindow):
         self._video.setPixmap(QPixmap())
         self._video.setText("Camera is off")
 
+    # --- Shutdown ------------------------------------------------------------
+    def shutdown(self) -> None:
+        """Release the camera and close the overlay. Safe to call more than once."""
+        self.stop_monitoring()
+        if self._overlay is not None:
+            self._overlay.shutdown()
+            self._overlay = None
+
     # --- Window events -------------------------------------------------------
     def closeEvent(self, event) -> None:
-        self.stop_monitoring()
+        # The overlay is a separate top-level window, so close it explicitly or the
+        # application would keep running after the main window closes.
+        self.shutdown()
         super().closeEvent(event)

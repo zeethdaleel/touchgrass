@@ -10,8 +10,9 @@ Implemented:
 
 - **M1:** webcam capture (OpenCV) on a background thread, face landmarks (MediaPipe Face Landmarker, CPU), EAR and blink counting, and a PyQt5 window with the preview, EAR, blink count and monitoring status. The camera is released on stop, window close and SIGINT/SIGTERM.
 - **M2:** a procedural grass renderer shown in the main window (see below).
+- **M3:** a transparent, click-through desktop overlay that shows the same grass along the bottom and sides of the screen (see below).
 
-Not implemented yet: distance, posture, wellness score, desktop overlay, break reminders, Qur'an Reflection Mode, settings persistence.
+Not implemented yet: distance, posture, wellness score, break reminders, Qur'an Reflection Mode, settings persistence.
 
 ## Procedural grass
 
@@ -39,6 +40,37 @@ grass.set_height_scale(1.2)
 All grass values (blade counts, heights, layers, colours, sway, speed, smoothing) are in the "Grass rendering" section of [`src/config.py`](src/config.py). Rendering cost grows with the number of visible blades. If it is slow on your machine, lower `GRASS_FPS`, `GRASS_BLADES_PER_100PX`, or set `GRASS_USE_GRADIENT = False`.
 
 Blink counts are approximate behavioural estimates. TouchGrass is not a medical device.
+
+## Desktop overlay
+
+Tick **Show grass overlay on the desktop** in the main window, or start with `python src/main.py --overlay`. The overlay is a frameless, translucent window that draws the existing grass renderer straight onto the desktop, growing from the bottom edge and the side edges of the primary screen. It is shown above normal windows, does not take keyboard focus, and passes mouse clicks through to whatever is underneath. The main window stays available for monitoring and controls, and the wellness, density and height sliders drive both the preview and the overlay.
+
+Untick the checkbox to hide the overlay. A hidden overlay stops its repaint timer and uses no CPU. Closing the main window closes the overlay and releases the camera.
+
+Because the overlay never takes clicks or focus, use the main window to hide it. The grass stays inside the screen's work area, so it sits above a bottom panel or dock instead of behind it.
+
+### Linux support
+
+Tested on Zorin OS (GNOME Shell 46, Wayland session) with Qt 5.15 (PyQt5 5.15.11):
+
+| Feature | XWayland (`xcb`, the default here) | Native Wayland (`QT_QPA_PLATFORM=wayland`) |
+|---|---|---|
+| Transparency | Works: 32-bit ARGB window, about 94% of pixels fully transparent | Not used (overlay disabled) |
+| Above other windows | Works: `_NET_WM_STATE_ABOVE`, stays above a normal window that is raised later | Not possible: a normal window cannot request it, and GNOME has no layer-shell |
+| Keyboard focus | Not taken: the active window did not change when the overlay was shown | Taken: the window became the active window |
+| Click-through | Works: empty input region, and a click reached the window underneath | Not possible: Qt 5.15 does not set a Wayland input region |
+| Position and size | Exact (the work area) | The compositor decides |
+
+Because of this, on a Wayland session the app sets `QT_QPA_PLATFORM=xcb` for itself (turn this off with `PREFER_XWAYLAND = False` in `config.py`). If you force native Wayland, the overlay checkbox is disabled and the main window and camera work as before.
+
+Known limits:
+
+- Mutter marks the overlay "demands attention" because it never takes focus. The overlay is hidden from the taskbar, so no notification is expected, but this was not checked visually.
+- The overlay stays on the workspace where it was shown. It is not on all workspaces.
+- Only the primary screen is covered.
+- Always-on-top behaviour on other desktop environments, X11 sessions and fullscreen applications is untested. If the normal hints fail on your desktop, set `OVERLAY_BYPASS_WINDOW_MANAGER = True` in `config.py` for an override-redirect window. Its stacking order has not been tested.
+
+Overlay settings (frame rate, grass size and density for a full screen, click-through, screen area) are in the "Desktop overlay" section of [`src/config.py`](src/config.py). The overlay repaints only the strips that can hold grass, which keeps its cost to roughly a quarter of one CPU core on a 1920x1080 screen.
 
 ## Privacy
 
@@ -72,7 +104,8 @@ MediaPipe pulls in `opencv-contrib-python` as a dependency. Having it alongside 
 ## Run
 
 ```bash
-python src/main.py
+python src/main.py             # main window
+python src/main.py --overlay   # also show the desktop grass overlay
 ```
 
 Click **Start monitoring**. Close the window or click **Stop monitoring** to release the camera.
@@ -96,7 +129,9 @@ src/
     grass_blade.py         blade parameters and Bézier outline
     grass_scene.py         blade generation and painting
     grass_widget.py        animated Qt widget (timer, growth easing)
-  ui/main_window.py        main window
+  ui/
+    main_window.py         main window
+    overlay.py             transparent click-through desktop overlay
 scripts/download_model.py  one-time model download
 models/                    downloaded model (not committed)
 ```
@@ -108,3 +143,5 @@ models/                    downloaded model (not committed)
 - **Missing package message**: re-run `pip install -r requirements.txt` inside the virtual environment.
 - **No face detected**: face the camera in good light. The EAR shows an em dash when no measurement exists.
 - **Qt platform errors on Wayland**: the app runs through XWayland by default. Try `QT_QPA_PLATFORM=xcb python src/main.py`.
+- **Overlay checkbox is disabled**: Qt is running on native Wayland. Start with `QT_QPA_PLATFORM=xcb`.
+- **Qt prints "Ignoring XDG_SESSION_TYPE=wayland on Gnome"**: harmless. It only reports that Qt uses XWayland.

@@ -76,6 +76,23 @@ GRASS_BACKGROUND_TOP = (232, 241, 236)
 GRASS_BACKGROUND_BOTTOM = (206, 224, 214)
 GRASS_GROUND_SHADOW_ALPHA = 80    # Soft shadow along the bottom edge (0 disables it).
 
+# --- Desktop overlay ---------------------------------------------------------
+# The overlay reuses the grass renderer on a transparent, click-through window.
+# Its blades are sized for a full screen, so it uses lower values than the preview.
+OVERLAY_SHOW_AT_START = False
+# On a Wayland session, run Qt through XWayland. Native Wayland (with Qt 5.15) cannot keep the
+# overlay on top, click-through or unfocused. Set the QT_QPA_PLATFORM environment variable to override.
+PREFER_XWAYLAND = True
+OVERLAY_FPS = 30
+OVERLAY_HEIGHT_FRACTION = 0.15      # Tallest blade as a fraction of the screen height.
+OVERLAY_SIDE_EXTENT = 0.55          # How far up the screen sides the grass can climb.
+OVERLAY_BLADES_PER_100PX = 10       # Lower than the preview: fewer, larger-looking blades.
+OVERLAY_CLICK_THROUGH = True        # Mouse clicks pass through to windows underneath.
+OVERLAY_USE_AVAILABLE_GEOMETRY = True   # Stay inside panels/docks; False covers the full screen.
+# Last-resort X11 option: an override-redirect window the window manager cannot restack.
+# Only use it if the normal always-on-top hint does not work on your desktop.
+OVERLAY_BYPASS_WINDOW_MANAGER = False
+
 # Placeholder simulated wellness value used by the demo slider until the evaluator exists.
 GRASS_DEMO_WELLNESS = 50          # 0 (poor) .. 100 (good).
 

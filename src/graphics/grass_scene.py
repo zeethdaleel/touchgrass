@@ -7,7 +7,7 @@ growth level (0..1) and an animation time and draws blades with ``QPainter``.
 
 import math
 import random
-from typing import List
+from typing import List, Optional
 
 from PyQt5.QtCore import QPointF, Qt
 from PyQt5.QtGui import QBrush, QColor, QLinearGradient, QPainter
@@ -49,10 +49,40 @@ class _Clump:
 class GrassScene:
     """Generates blades for the bottom and side edges and paints them."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        height_fraction: Optional[float] = None,
+        side_extent: Optional[float] = None,
+        blades_per_100px: Optional[float] = None,
+    ) -> None:
+        """Each override falls back to the matching ``config.GRASS_*`` value.
+
+        ``height_fraction``: tallest bottom blade as a fraction of the scene height.
+        ``side_extent``: how far up the sides grass can climb (fraction of height).
+        ``blades_per_100px``: bottom-edge blade count per 100 px per layer at density 1.0.
+        """
+        self._height_fraction = (
+            config.GRASS_HEIGHT_FRACTION if height_fraction is None else height_fraction
+        )
+        self._side_extent = config.GRASS_SIDE_EXTENT if side_extent is None else side_extent
+        self._blades_per_100px = (
+            config.GRASS_BLADES_PER_100PX if blades_per_100px is None else blades_per_100px
+        )
         self._blades: List[Blade] = []
         self._size = (0, 0)
         self.last_drawn_count = 0
+
+    @property
+    def side_extent(self) -> float:
+        return self._side_extent
+
+    def max_blade_height(self, height: int, height_scale: float) -> float:
+        """Height in pixels of the tallest possible bottom blade."""
+        return height * self._height_fraction * max(height_scale, 0.0)
+
+    def side_blade_length(self, height: int, height_scale: float) -> float:
+        """Length in pixels of the longest possible side blade."""
+        return self.max_blade_height(height, height_scale) * config.GRASS_SIDE_HEIGHT_RATIO
 
     @property
     def blade_count(self) -> int:
@@ -83,7 +113,7 @@ class GrassScene:
                 count = int(
                     round(
                         length / 100.0
-                        * config.GRASS_BLADES_PER_100PX
+                        * self._blades_per_100px
                         * count_factor
                         * config.GRASS_MAX_DENSITY
                         * ratio
@@ -107,7 +137,7 @@ class GrassScene:
                     else:
                         # Side grass climbs from the bottom corner and thins out upward.
                         side_t = u ** 1.8
-                        position = 1.0 - side_t * config.GRASS_SIDE_EXTENT
+                        position = 1.0 - side_t * self._side_extent
                         start = config.GRASS_SIDE_START_GROWTH
                         threshold = _clamp(
                             start + side_t * (1.0 - span - start) + rng.uniform(-0.06, 0.06),
@@ -174,7 +204,7 @@ class GrassScene:
 
         growth = _clamp(growth)
         density_limit = _clamp(density / config.GRASS_MAX_DENSITY)
-        max_height = height * config.GRASS_HEIGHT_FRACTION * max(height_scale, 0.0)
+        max_height = self.max_blade_height(height, height_scale)
         growth_scale = 0.6 + 0.4 * growth
         span = config.GRASS_GROWTH_SPAN
         sway_amplitude = config.GRASS_SWAY_AMPLITUDE

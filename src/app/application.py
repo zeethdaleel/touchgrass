@@ -1,6 +1,7 @@
 """Application start-up: dependency checks, Qt application and main window."""
 
 import importlib
+import os
 import signal
 import sys
 from typing import List, Tuple
@@ -25,14 +26,29 @@ def _missing_modules() -> List[str]:
     return missing
 
 
-def run() -> int:
-    """Start TouchGrass. Returns a process exit code."""
+def run(show_overlay: bool = False) -> int:
+    """Start TouchGrass. Returns a process exit code.
+
+    ``show_overlay`` shows the desktop grass overlay at start-up.
+    """
     try:
         from PyQt5.QtCore import QTimer
         from PyQt5.QtWidgets import QApplication, QMessageBox
     except ImportError:
         print(f"TouchGrass needs PyQt5, which is not installed.\n{_INSTALL_HINT}", file=sys.stderr)
         return 1
+
+    import config
+
+    # The desktop overlay needs X11 window hints, so use XWayland on a Wayland session.
+    if (
+        config.PREFER_XWAYLAND
+        and sys.platform.startswith("linux")
+        and os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        and os.environ.get("DISPLAY")
+        and "QT_QPA_PLATFORM" not in os.environ
+    ):
+        os.environ["QT_QPA_PLATFORM"] = "xcb"
 
     # Import Qt first, then cv2: OpenCV wheels can set Qt plugin paths that clash with PyQt5.
     app = QApplication(sys.argv)
@@ -45,12 +61,18 @@ def run() -> int:
         return 1
 
     from ui.main_window import MainWindow
+    from ui.overlay import overlay_supported, platform_notes
 
     window = MainWindow()
     window.show()
+    if show_overlay or config.OVERLAY_SHOW_AT_START:
+        if overlay_supported():
+            window.set_overlay_visible(True)
+        else:
+            print(platform_notes(), file=sys.stderr)
 
-    # Release the camera even if the process is stopped from the terminal.
-    app.aboutToQuit.connect(window.stop_monitoring)
+    # Release the camera and close the overlay even if the process is stopped from the terminal.
+    app.aboutToQuit.connect(window.shutdown)
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())
     # Let Python process signals while the Qt event loop runs.
