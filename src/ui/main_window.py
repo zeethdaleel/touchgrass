@@ -3,10 +3,11 @@
 import time
 from typing import Optional
 
-from PyQt5.QtCore import Qt, QTimer, pyqtSlot
+from PyQt5.QtCore import QSettings, Qt, QTimer, pyqtSlot
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QCheckBox,
+    QDialog,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -19,10 +20,13 @@ from PyQt5.QtWidgets import (
 )
 
 import config
+from app.settings import BreakSettings, load_break_settings, save_break_settings
 from camera.camera_worker import CameraWorker, FrameResult, Status
 from graphics.grass_widget import GrassWidget
 from graphics.growth import GrowthSmoother
+from ui.break_controller import BreakController
 from ui.overlay import OverlayWindow, overlay_supported, platform_notes
+from ui.settings_dialog import SettingsDialog
 from ui.wellness_panel import WellnessPanel, reserve_lines
 from wellness.evaluator import growth_from_score
 from wellness.models import WellnessSnapshot
@@ -42,9 +46,12 @@ _MAX_GROWTH_STEP_S = 0.1  # Longest time step for growth easing (guards against 
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, settings: Optional[QSettings] = None, clock=None) -> None:
+        """``settings`` and ``clock`` can be supplied by tests (a temporary file and a fake clock)."""
         super().__init__()
         self.setWindowTitle(config.WINDOW_TITLE)
+        self._settings = settings if settings is not None else QSettings()
+        self._last_away_break = False
         self._worker: Optional[CameraWorker] = None
         self._overlay: Optional[OverlayWindow] = None  # Created the first time it is shown.
         self._snapshot: Optional[WellnessSnapshot] = None
@@ -52,6 +59,15 @@ class MainWindow(QMainWindow):
         self._growth = GrowthSmoother()
         self._last_growth_tick = time.monotonic()
         self._build_ui()
+
+        # Break reminders: logic, the reminder window and its timer live in the controller.
+        self._break_controller = BreakController(load_break_settings(self._settings), clock=clock, parent=self)
+        self._break_controller.break_started.connect(self._on_break_started)
+        self._break_controller.break_finished.connect(self._on_break_finished)
+        self._break_controller.state_changed.connect(lambda _state: self._update_break_controls())
+        self._break_controller.status_changed.connect(self._break_status.setText)
+        self._break_status.setText(self._break_controller.status_text)
+
         self._set_idle_state(Status.STOPPED, "Monitoring is stopped.")
 
         self._growth_timer = QTimer(self)
@@ -100,6 +116,15 @@ class MainWindow(QMainWindow):
         buttons.addWidget(self._toggle_button)
         buttons.addWidget(self._reset_button)
 
+        self._break_status = QLabel()  # One line, so its height is predictable.
+        self._break_now_button = QPushButton("Take a break now")
+        self._break_now_button.clicked.connect(lambda: self._break_controller.start_break())
+        self._settings_button = QPushButton("Settings...")
+        self._settings_button.clicked.connect(self._open_settings)
+        break_buttons = QHBoxLayout()
+        break_buttons.addWidget(self._break_now_button)
+        break_buttons.addWidget(self._settings_button)
+
         privacy = QLabel("Camera frames are processed on this computer and are never saved or sent.")
         privacy.setWordWrap(True)
 
@@ -108,6 +133,8 @@ class MainWindow(QMainWindow):
         monitor_column.addLayout(stats)
         monitor_column.addWidget(self._detail)
         monitor_column.addLayout(buttons)
+        monitor_column.addWidget(self._break_status)
+        monitor_column.addLayout(break_buttons)
         monitor_column.addWidget(privacy)
 
         layout = QHBoxLayout()
@@ -158,8 +185,11 @@ class MainWindow(QMainWindow):
         self._demo_group.setChecked(False)
         self._demo_slider, self._demo_label = self._make_slider(0, 100, config.WELLNESS_DEMO_DEFAULT)
         self._demo_slider.valueChanged.connect(self._on_demo_value_changed)
-        demo_note = QLabel("The grass follows this simulated score instead of your webcam. Measurements are unchanged.")
-        reserve_lines(demo_note, 2)
+        demo_note = QLabel(
+            "The grass follows this simulated score instead of your webcam, and break timers run "
+            f"{config.BREAK_DEMO_TIME_SCALE:g}x faster (simulated time). Measurements are unchanged."
+        )
+        reserve_lines(demo_note, 3)
         demo_row = QHBoxLayout()
         demo_row.addWidget(QLabel("Simulated score"))
         demo_row.addWidget(self._demo_slider, 1)
@@ -239,6 +269,7 @@ class MainWindow(QMainWindow):
     # --- Demo mode -----------------------------------------------------------
     def _on_demo_toggled(self, checked: bool) -> None:
         self._wellness_panel.set_demo(checked)
+        self._break_controller.set_demo(checked)
         self._refresh_wellness_panel()
         self._update_growth_target()
 
@@ -264,8 +295,43 @@ class MainWindow(QMainWindow):
         if self._worker is None:  # A late snapshot queued before the worker was stopped.
             return
         self._snapshot = snapshot
+        if snapshot.on_break and not self._last_away_break:
+            self._break_controller.note_away_break()  # You walked away: the work timer restarts.
+        self._last_away_break = snapshot.on_break
         self._refresh_wellness_panel()
         self._update_growth_target()
+
+    # --- Breaks --------------------------------------------------------------
+    def _on_break_started(self) -> None:
+        if self._worker is not None:
+            self._worker.request_break_start()
+        self._update_break_controls()
+
+    def _on_break_finished(self, credit: float, completed: bool) -> None:
+        # Resume the assessment with the credit earned. After monitoring has stopped there is
+        # no assessment to resume.
+        if self._is_monitoring:
+            self._worker.request_break_end(credit)
+        self._update_break_controls()
+
+    def _update_break_controls(self) -> None:
+        """Enable only the break actions that make sense in the current state."""
+        controller = self._break_controller
+        monitoring = self._is_monitoring
+        self._break_now_button.setEnabled(monitoring and controller.can_start_break)
+        blocked = controller.break_active and not monitoring
+        self._toggle_button.setEnabled(not blocked)
+        self._toggle_button.setToolTip("Monitoring can restart when the break ends." if blocked else "")
+
+    def apply_break_settings(self, values: BreakSettings) -> None:
+        """Save new break settings and apply them at once."""
+        save_break_settings(self._settings, values)
+        self._break_controller.apply_settings(values)
+
+    def _open_settings(self) -> None:
+        dialog = SettingsDialog(self._break_controller.settings, demo=self.demo_mode, parent=self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.apply_break_settings(dialog.settings())
 
     # --- Desktop overlay -----------------------------------------------------
     def _ensure_overlay(self) -> OverlayWindow:
@@ -288,6 +354,8 @@ class MainWindow(QMainWindow):
             return
         if checked:
             self._ensure_overlay().show_overlay()
+            # A newly shown overlay is the newest always-on-top window: keep the reminder above it.
+            QTimer.singleShot(200, self._break_controller.dialog.raise_if_visible)
         elif self._overlay is not None:
             self._overlay.hide_overlay()
 
@@ -303,9 +371,10 @@ class MainWindow(QMainWindow):
             self.start_monitoring()
 
     def start_monitoring(self) -> None:
-        if self._is_monitoring:
-            return
+        if self._is_monitoring or self._break_controller.break_active:
+            return  # Already running, or a break is in progress: monitoring restarts when it ends.
         self._snapshot = None
+        self._last_away_break = False
         self._worker = CameraWorker(self)
         self._worker.frame_ready.connect(self._on_frame)
         self._worker.status_changed.connect(self._on_status)
@@ -316,6 +385,8 @@ class MainWindow(QMainWindow):
         self._toggle_button.setText("Stop monitoring")
         self._refresh_wellness_panel("Starting. The first reading follows shortly.")
         self._worker.start()
+        self._break_controller.start_session()
+        self._update_break_controls()
 
     def stop_monitoring(self) -> None:
         """Stop the worker and wait until the camera has been released."""
@@ -366,6 +437,8 @@ class MainWindow(QMainWindow):
         last_detail = self._detail.text()
         self._worker = None
         worker.deleteLater()
+        # Cancel a waiting reminder and discard the work timer. A running break keeps counting.
+        self._break_controller.stop_session()
         if last_status == _STATUS_LABELS[Status.ERROR]:
             self._set_idle_state(Status.ERROR, last_detail)
         else:
@@ -387,11 +460,14 @@ class MainWindow(QMainWindow):
             else None
         )
         self._update_growth_target()
+        self._update_break_controls()
 
     # --- Shutdown ------------------------------------------------------------
     def shutdown(self) -> None:
         """Release the camera and close the overlay. Safe to call more than once."""
         self.stop_monitoring()
+        if hasattr(self, "_break_controller"):
+            self._break_controller.shutdown()
         if hasattr(self, "_growth_timer"):
             self._growth_timer.stop()
         if self._overlay is not None:

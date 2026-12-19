@@ -136,6 +136,25 @@ WELLNESS_GRASS_FULL_BELOW = 25.0
 # Demo mode only: starting value of the simulated wellness slider.
 WELLNESS_DEMO_DEFAULT = 50
 
+# --- Break reminders ---------------------------------------------------------
+# Defaults for the break settings. The user can change the first four in Settings, and the
+# choice is saved. Intervals are minutes of work in this monitoring session.
+BREAK_REMINDERS_ENABLED = True
+BREAK_INTERVAL_MIN = 30.0         # Work time before a reminder (a 20-20-20 style preset is 20).
+BREAK_DURATION_MIN = 5.0          # Length of a break after the user presses Start Break.
+BREAK_SNOOZE_MIN = 5.0            # "Remind Me Later" waits this long before reminding again.
+
+# Limits applied to saved or entered settings.
+BREAK_INTERVAL_RANGE_MIN = (1.0, 240.0)
+BREAK_DURATION_RANGE_MIN = (0.25, 60.0)
+BREAK_SNOOZE_RANGE_MIN = (1.0, 60.0)
+
+BREAK_TICK_MS = 200               # How often break timers and the countdown are checked.
+BREAK_COMPLETION_AUTOHIDE_S = 20.0    # The completion message hides itself after this many real seconds.
+BREAK_WINDOW_MARGIN_PX = 24       # Gap between the reminder window and the screen corner.
+# Demo mode runs reminder, snooze and break timers this many times faster (simulated time).
+BREAK_DEMO_TIME_SCALE = 60.0
+
 # --- Interface ---------------------------------------------------------------
 WINDOW_TITLE = "TouchGrass"
 DRAW_EYE_LANDMARKS = True

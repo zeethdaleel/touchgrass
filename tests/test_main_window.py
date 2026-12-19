@@ -64,14 +64,25 @@ def settle(window, seconds=12.0, dt=1 / 30):
         window._tick_growth(dt)
 
 
+def temp_settings(directory):
+    """A QSettings file inside a temporary directory, so tests never touch the user's settings."""
+    from PyQt5.QtCore import QSettings
+
+    return QSettings(os.path.join(directory, "test.ini"), QSettings.IniFormat)
+
+
 class MainWindowTests(unittest.TestCase):
     def setUp(self):
-        self.window = MainWindow()
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.window = MainWindow(settings=temp_settings(self._tmp.name))
         self.window.show()
 
     def tearDown(self):
         self.window._worker = None
         self.window.close()
+        self._tmp.cleanup()
 
     def monitoring(self, snap):
         self.window._worker = StubWorker()

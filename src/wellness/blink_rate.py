@@ -118,6 +118,16 @@ class BlinkRateTracker:
         self._prune(now)
         self._update_rate(counted_step)
 
+    def expire(self, now: float) -> None:
+        """Drop readings that have aged out of the window as of ``now``, without adding time.
+
+        Used after a pause (a break): no frames were processed meanwhile, so nothing else would
+        remove old readings, and they must not be reported as current.
+        """
+        self._last_t = now if self._last_t is not None else None
+        self._prune(now)
+        self._update_rate(0.0)
+
     def _clear_window(self) -> None:
         """Drop stale data after a long absence, but keep the absence timer running."""
         absent_since = self._absent_since

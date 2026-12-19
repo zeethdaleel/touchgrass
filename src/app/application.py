@@ -52,6 +52,9 @@ def run(show_overlay: bool = False) -> int:
 
     # Import Qt first, then cv2: OpenCV wheels can set Qt plugin paths that clash with PyQt5.
     app = QApplication(sys.argv)
+    # Names used by QSettings, which stores the break preferences in the user's config folder.
+    app.setOrganizationName("TouchGrass")
+    app.setApplicationName("TouchGrass")
 
     missing = _missing_modules()
     if missing:

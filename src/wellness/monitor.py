@@ -4,6 +4,7 @@ The worker thread feeds it one observation per frame and periodically reads a
 snapshot. It has no Qt, OpenCV or MediaPipe dependency and owns no threads.
 """
 
+import dataclasses
 import math
 from typing import Optional
 
@@ -40,11 +41,44 @@ class WellnessMonitor:
         self._hold_s = config.BLINK_HOLD_S
         self._last_blink_score: Optional[float] = None
         self._blink_seen = False  # True once a blink score has been available in this session.
+        self._paused = False
+        self._face_present = False
         self._session.start(now)
         self._snapshot = self._build_snapshot(now, face_present=False)
 
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def pause(self, now: float) -> None:
+        """A break started. Scores, blink data and the uninterrupted time are held until resume."""
+        if self._paused:
+            return
+        self._paused = True
+        self._session.pause(now)
+        self._snapshot = self._paused_snapshot(now, self._face_present)
+
+    def resume(self, now: float, credit: float = 0.0) -> None:
+        """The break ended. ``credit`` (0..1) is the share of the break that was taken.
+
+        Only the session indicator's input changes, by the credit. The overall score is not set:
+        it keeps its value and moves toward the new target at the normal recovery speed. The
+        blink rate is rebuilt from new frames, and old readings age out of its window as usual.
+        """
+        if not self._paused:
+            return
+        self._paused = False
+        self._session.resume(now, credit)
+        self._blink.expire(now)  # Readings from before the break may be stale now.
+        self._snapshot = self._build_snapshot(now, self._face_present)
+
     def update(self, now: float, face_present: bool, blinked: bool = False) -> None:
         """Process one frame. ``blinked`` is True when this frame completed a blink."""
+        self._face_present = face_present
+        if self._paused:
+            # Frames taken during a break are not screen-use data: only refresh the clock.
+            self._snapshot = self._paused_snapshot(now, face_present)
+            return
         self._blink.update(now, face_present, blinked)
         self._session.update(now, face_present)
         self._snapshot = self._build_snapshot(now, face_present)
@@ -52,6 +86,16 @@ class WellnessMonitor:
     def snapshot(self) -> WellnessSnapshot:
         """The assessment as of the last update."""
         return self._snapshot
+
+    def _paused_snapshot(self, now: float, face_present: bool) -> WellnessSnapshot:
+        return dataclasses.replace(
+            self._snapshot,
+            timestamp=now,
+            face_present=face_present,
+            session_elapsed_s=self._session.elapsed_s(now),
+            uninterrupted_s=self._session.uninterrupted_s(now),
+            paused=True,
+        )
 
     # --- Indicators ----------------------------------------------------------
     def _blink_indicator(self, now: float, face_present: bool, weight: float) -> Indicator:
@@ -116,6 +160,8 @@ class WellnessMonitor:
             basis = "Blink behaviour and session duration"
         elif used == {"session"}:
             basis = "Session duration only (blink data unavailable)"
+            if hold_up:
+                basis = "Session duration only (blink data unavailable; the score cannot rise yet)"
         elif used == {"blink"}:
             basis = "Blink behaviour only"
         else:

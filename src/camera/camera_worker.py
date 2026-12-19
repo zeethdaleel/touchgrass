@@ -4,6 +4,7 @@ The worker never touches Qt widgets. It reports results to the UI through
 signals only, so inference cannot block the interface thread (NFR-007).
 """
 
+import queue
 import sys
 import threading
 import time
@@ -53,6 +54,8 @@ class CameraWorker(QThread):
         super().__init__(parent)
         self._stop_event = threading.Event()
         self._reset_event = threading.Event()
+        # Commands from the UI thread for the wellness monitor, applied in the worker thread.
+        self._break_commands: "queue.SimpleQueue" = queue.SimpleQueue()
 
     # --- Called from the UI thread -------------------------------------------
     def request_stop(self) -> None:
@@ -60,6 +63,14 @@ class CameraWorker(QThread):
 
     def request_reset_counter(self) -> None:
         self._reset_event.set()
+
+    def request_break_start(self) -> None:
+        """A break started: hold the wellness assessment until the break ends."""
+        self._break_commands.put(("pause", 0.0))
+
+    def request_break_end(self, credit: float) -> None:
+        """A break ended. ``credit`` (0..1) is the share of it that was taken."""
+        self._break_commands.put(("resume", credit))
 
     # --- Worker thread -------------------------------------------------------
     def run(self) -> None:
@@ -132,6 +143,7 @@ class CameraWorker(QThread):
             if self._reset_event.is_set():
                 self._reset_event.clear()
                 blinks.reset()
+            self._apply_break_commands(wellness)
 
             ok, frame = capture.read()
             if not ok or frame is None:
@@ -171,6 +183,18 @@ class CameraWorker(QThread):
             height, width = rgb.shape[:2]
             image = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
             self.frame_ready.emit(FrameResult(image, ear, blinks.blink_count, ear is not None))
+
+    def _apply_break_commands(self, wellness: WellnessMonitor) -> None:
+        while True:
+            try:
+                command, credit = self._break_commands.get_nowait()
+            except queue.Empty:
+                return
+            now = time.monotonic()
+            if command == "pause":
+                wellness.pause(now)
+            elif command == "resume":
+                wellness.resume(now, credit)
 
     @staticmethod
     def _draw_eyes(rgb, eyes: EyePoints) -> None:

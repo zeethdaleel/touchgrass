@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+import config
 from wellness.models import Indicator, WellnessSnapshot
 
 _UNAVAILABLE = "\u2014"
@@ -76,9 +77,12 @@ class WellnessPanel(QGroupBox):
     def __init__(self, parent=None) -> None:
         super().__init__("Wellness (approximate)", parent)
 
-        self._demo_banner = QLabel("DEMO MODE: the overall score and the grass use a simulated value, not your webcam.")
+        self._demo_banner = QLabel(
+            "DEMO MODE: the overall score and the grass use a simulated value, and break timers "
+            f"run {config.BREAK_DEMO_TIME_SCALE:g}x faster (simulated time)."
+        )
         self._demo_banner.setStyleSheet("font-weight: bold; padding: 3px; border: 2px solid #b36b00;")
-        reserve_lines(self._demo_banner, 2, extra=10)
+        reserve_lines(self._demo_banner, 3, extra=10)
         self._demo_banner.hide()
 
         self._overall_value = QLabel()
@@ -170,6 +174,8 @@ class WellnessPanel(QGroupBox):
             self._overall_value.setText(f"{score:.0f} / 100  {label}")
             self._overall_bar.setValue(round(score))
             self._overall_bar.setFormat(f"{score:.0f}")
+        if snapshot.paused and simulated_score is None:
+            basis = "Paused during your break. Scores are held and resume afterwards."
         self._basis.setText(basis)
 
         if snapshot.blink_rate is None:
@@ -177,7 +183,7 @@ class WellnessPanel(QGroupBox):
         else:
             suffix = "" if snapshot.face_present else " (last reading)"
             self._rate_value.setText(f"{snapshot.blink_rate:.1f} blinks/min{suffix}")
-        self._rate_status.setText(snapshot.blink_status)
+        self._rate_status.setText("Paused (break)" if snapshot.paused else snapshot.blink_status)
         self._session_value.setText(
             f"{format_duration(snapshot.session_elapsed_s)}   (uninterrupted {format_duration(snapshot.uninterrupted_s)})"
         )

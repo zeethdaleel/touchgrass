@@ -38,3 +38,4 @@ class WellnessSnapshot:
     uninterrupted_s: float            # Time since the session started or a detected break.
     on_break: bool                    # True while the face has been absent long enough to count as a break.
     indicators: Tuple[Indicator, ...]
+    paused: bool = False              # True during a break the user started: the assessment is held.

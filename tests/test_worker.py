@@ -133,6 +133,38 @@ class WorkerWellnessTests(unittest.TestCase):
         self.assertTrue(capture.released)
         self.assertLess(capture.reads, 60)
 
+    def test_break_commands_pause_and_resume_the_wellness_assessment(self):
+        worker = CameraWorker()
+
+        def on_frame(n):
+            if n == 45:
+                worker.request_break_start()        # Called from the "UI" side while frames flow.
+            elif n == 95:
+                worker.request_break_end(1.0)
+
+        out = run_worker(FakeCapture(frames=140, on_frame=on_frame), FakeDetector(lambda n: 0.30), worker=worker)
+        snaps = out["snapshots"]
+        paused = [s for s in snaps if s.paused]
+        before = [s for s in snaps if not s.paused and s.timestamp < paused[0].timestamp]
+        after = [s for s in snaps if not s.paused and s.timestamp > paused[-1].timestamp]
+        self.assertGreaterEqual(len(paused), 4, "no paused snapshots were delivered")
+        self.assertTrue(before and after)
+        # The uninterrupted time is frozen during the break, while the session itself keeps running.
+        frozen = {round(s.uninterrupted_s, 1) for s in paused[1:]}
+        self.assertEqual(len(frozen), 1)
+        self.assertGreater(paused[-1].session_elapsed_s, paused[0].session_elapsed_s + 1.0)
+        # A full-credit break clears it.
+        self.assertGreater(before[-1].uninterrupted_s, 1.0)
+        self.assertLess(after[0].uninterrupted_s, 0.5)
+        # The M1 live blink count keeps working through the break.
+        self.assertGreater(out["frames"][-1].face_found, 0)
+
+    def test_break_commands_before_the_first_frame_are_applied(self):
+        worker = CameraWorker()
+        worker.request_break_start()                # Queued before the worker has started.
+        out = run_worker(FakeCapture(frames=45), FakeDetector(lambda n: 0.30), worker=worker)
+        self.assertTrue(out["snapshots"][-1].paused)
+
     def test_each_monitoring_session_starts_fresh(self):
         first = run_worker(FakeCapture(frames=60), FakeDetector(lambda n: 0.30))
         time.sleep(0.5)   # Time passes between the two sessions.
