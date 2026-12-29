@@ -168,10 +168,14 @@ class WorkerWellnessTests(unittest.TestCase):
     def test_each_monitoring_session_starts_fresh(self):
         first = run_worker(FakeCapture(frames=60), FakeDetector(lambda n: 0.30))
         time.sleep(0.5)   # Time passes between the two sessions.
+        started = time.monotonic()
         second = run_worker(FakeCapture(frames=30), FakeDetector(lambda n: 0.30))
+        second_wall_s = time.monotonic() - started
         self.assertGreater(first["snapshots"][-1].session_elapsed_s, 1.0)
         self.assertLess(second["snapshots"][0].session_elapsed_s, 0.5)
-        self.assertLess(second["snapshots"][-1].session_elapsed_s, 1.5)
+        # The second session counts only its own time: never the first session or the gap between them.
+        # (Measured against its own duration, so a slower machine cannot fail it.)
+        self.assertLessEqual(second["snapshots"][-1].session_elapsed_s, second_wall_s + 0.05)
 
 
 if __name__ == "__main__":

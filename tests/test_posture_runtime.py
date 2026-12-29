@@ -293,6 +293,11 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.assertEqual(out["calibration"], [])
 
     def test_stopping_mid_calibration_reports_an_interruption(self):
+        # The stop comes after 20 frames. A long calibration window guarantees it is still running then,
+        # however slowly the machine delivers frames (the macOS runner is slower than a laptop).
+        patch = mock.patch.object(config, "POSTURE_CALIBRATION_S", 60.0)
+        patch.start()
+        self.addCleanup(patch.stop)
         worker = CameraWorker()
         capture = worker_tests.FakeCapture(frames=10_000, on_frame=lambda n: worker.request_stop() if n == 20 else None)
         out = run_worker(capture, lambda: FakePoseDetector(), worker=worker,
