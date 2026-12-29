@@ -29,15 +29,38 @@ _FLOATING_LEVEL = 3         # NSFloatingWindowLevel.
 
 
 def _nswindow(widget):
-    """The NSWindow behind a Qt widget, or None when PyObjC is missing or the call fails."""
+    """The NSWindow behind a Qt widget, or None when that cannot be done safely.
+
+    Turning a raw pointer into an Objective-C object is only safe when the pointer really is an NSView.
+    That holds only on Qt's native "cocoa" platform, for a widget whose native window already exists.
+    On any other platform (the offscreen one used for tests and the self-check) ``winId()`` is not an
+    NSView, and wrapping it crashes the whole process, which no exception handler can catch.
+    """
+    if not native_cocoa():
+        return None
     try:
-        import objc  # noqa: F401
-        from AppKit import NSView
-        view = objc.objc_object(c_void_p=int(widget.winId()))
-        return view.window() if isinstance(view, NSView) else None
+        from PyQt5.QtCore import Qt
+        if not widget.testAttribute(Qt.WA_WState_Created):
+            return None                      # No native window yet: winId() would create one too early.
+        handle = int(widget.winId())
+        if handle == 0:
+            return None
+        import objc
+        view = objc.objc_object(c_void_p=handle)
+        window = view.window() if hasattr(view, "window") else None
+        return window
     except Exception as error:  # Missing PyObjC or an unexpected Qt handle.
         log.debug("No NSWindow for %r: %s", widget, error)
         return None
+
+
+def native_cocoa() -> bool:
+    """True only when Qt is drawing real macOS windows."""
+    try:
+        from PyQt5.QtGui import QGuiApplication
+        return QGuiApplication.instance() is not None and QGuiApplication.platformName() == "cocoa"
+    except Exception:
+        return False
 
 
 class MacServices(GenericServices):

@@ -1,6 +1,7 @@
 """The glass interface: platform adapter, theme, feeds, widgets, window behaviour, menu bar, onboarding."""
 import dataclasses
 import os
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -96,14 +97,59 @@ class PlatformTests(unittest.TestCase):
             self.assertEqual(system.services().name, "macos")
 
     def test_macos_adapter_degrades_without_pyobjc(self):
+        # Hide PyObjC even where it is installed (the macOS runner), so no real permission prompt can appear.
+        hidden = {name: None for name in ("objc", "AppKit", "Foundation", "AVFoundation")}
+        with mock.patch.dict(sys.modules, hidden):
+            self._degrades()
+
+    def _degrades(self):
         s = MacServices()
         self.assertTrue(s.is_macos and s.supports_window_blur and s.titlebar_inset_px > 0)
         self.assertEqual(s.camera_permission(), CameraPermission.UNKNOWN)   # No AVFoundation here.
         answers = []
         s.request_camera_permission(answers.append)
         self.assertEqual(answers, [True])
+        from PyQt5.QtWidgets import QWidget
+        widget = QWidget(); widget.show()
         for call in (s.prepare_main_window, s.prepare_overlay_window, s.prepare_reminder_window):
-            call(_app.topLevelWidgets()[0] if _app.topLevelWidgets() else mock.Mock(winId=lambda: 0))
+            call(widget)
+        widget.close()
+
+    def test_macos_adapter_never_wraps_a_handle_off_the_cocoa_platform(self):
+        """Regression: wrapping offscreen winId() as an NSView crashed the process on the macOS runner."""
+        import types
+        import system.macos as mac
+        wrapped = []
+        fake_objc = types.SimpleNamespace(objc_object=lambda **kw: wrapped.append(kw) or (_ for _ in ()).throw(AssertionError("wrapped")))
+        from PyQt5.QtWidgets import QWidget
+        widget = QWidget(); widget.show()
+        with mock.patch.dict(sys.modules, {"objc": fake_objc}):
+            self.assertFalse(mac.native_cocoa())                        # offscreen / xcb here
+            self.assertIsNone(mac._nswindow(widget))
+            s = MacServices()
+            s.prepare_main_window(widget); s.prepare_overlay_window(widget); s.prepare_reminder_window(widget)
+        self.assertEqual(wrapped, [])
+        widget.close()
+
+    def test_macos_adapter_wraps_only_created_native_windows_on_cocoa(self):
+        import types
+        import system.macos as mac
+        from PyQt5.QtWidgets import QWidget
+        ns_window = mock.Mock()
+        view = types.SimpleNamespace(window=lambda: ns_window)
+        calls = []
+        fake_objc = types.SimpleNamespace(objc_object=lambda **kw: calls.append(kw) or view)
+        widget = QWidget()
+        with mock.patch.dict(sys.modules, {"objc": fake_objc}), mock.patch.object(mac, "native_cocoa", return_value=True):
+            self.assertIsNone(mac._nswindow(widget))                  # Not created yet: never forces creation.
+            self.assertEqual(calls, [])
+            widget.show()
+            self.assertIs(mac._nswindow(widget), ns_window)
+            self.assertEqual(len(calls), 1)
+            MacServices().prepare_overlay_window(widget)
+            ns_window.setIgnoresMouseEvents_.assert_called_with(True)
+            ns_window.setLevel_.assert_called()
+        widget.close()
 
     def test_macos_status_codes_map_to_permission_states(self):
         self.assertEqual(_AV_STATUS[0], CameraPermission.NOT_DETERMINED)

@@ -79,9 +79,11 @@ jobs:
         run: python packaging/verify_environment.py
 
       - name: Run the test suite on macOS
+        timeout-minutes: 20
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m unittest discover -s tests
+          PYTHONFAULTHANDLER: "1"      # A native crash prints the Python traceback of every thread.
+        run: python -X faulthandler -m unittest discover -s tests -v 2>&1 | tee test-output.txt; exit "${PIPESTATUS[0]}"
 
       - name: Read the version
         id: meta
@@ -99,6 +101,7 @@ jobs:
         run: python -m PyInstaller packaging/touchgrass.spec --noconfirm --clean
 
       - name: Check the unsigned bundle
+        timeout-minutes: 10
         env:
           QT_QPA_PLATFORM: offscreen
         run: python packaging/verify_bundle.py dist/TouchGrass.app
