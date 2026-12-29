@@ -51,19 +51,37 @@ class MappingTests(unittest.TestCase):
     def test_weights_are_normalised(self):
         weights = ev.configured_weights()
         self.assertAlmostEqual(sum(weights.values()), 1.0)
-        with mock.patch.object(config, "WELLNESS_WEIGHT_BLINK", 3.0), mock.patch.object(config, "WELLNESS_WEIGHT_SESSION", 1.0):
+        self.assertAlmostEqual(weights["blink"], 0.48)
+        self.assertAlmostEqual(weights["session"], 0.32)
+        self.assertAlmostEqual(weights["posture"], 0.20)
+        with mock.patch.object(config, "WELLNESS_WEIGHT_BLINK", 3.0), mock.patch.object(config, "WELLNESS_WEIGHT_SESSION", 1.0), \
+                mock.patch.object(config, "WELLNESS_WEIGHT_POSTURE", 0.0):
             self.assertAlmostEqual(ev.configured_weights()["blink"], 0.75)
-        with mock.patch.object(config, "WELLNESS_WEIGHT_BLINK", 0.0), mock.patch.object(config, "WELLNESS_WEIGHT_SESSION", 0.0):
-            self.assertAlmostEqual(ev.configured_weights()["blink"], 0.5)
+        with mock.patch.object(config, "WELLNESS_WEIGHT_BLINK", 0.0), mock.patch.object(config, "WELLNESS_WEIGHT_SESSION", 0.0), \
+                mock.patch.object(config, "WELLNESS_WEIGHT_POSTURE", 0.0):
+            self.assertAlmostEqual(ev.configured_weights()["blink"], 1 / 3)
+
+    def test_without_posture_blink_and_session_keep_their_60_40_ratio(self):
+        e = ev.WellnessEvaluator()
+        shares = e.effective_weights({"blink": 50.0, "session": 50.0, "posture": None})
+        self.assertAlmostEqual(shares["blink"], 0.6)
+        self.assertAlmostEqual(shares["session"], 0.4)
+        self.assertEqual(shares["posture"], 0.0)
+        all_three = e.effective_weights({"blink": 1.0, "session": 1.0, "posture": 1.0})
+        self.assertAlmostEqual(all_three["blink"], 0.48)
+        self.assertAlmostEqual(all_three["posture"], 0.20)
+        self.assertAlmostEqual(all_three["blink"] / all_three["session"], 1.5)
+        score = e.update(0.0, {"blink": 40.0, "session": 80.0, "posture": None})
+        self.assertAlmostEqual(score, 0.6 * 40 + 0.4 * 80)
 
 
 class EvaluatorTests(unittest.TestCase):
     def test_weighted_mean_of_available_indicators(self):
         e = ev.WellnessEvaluator()
         w = e.weights
-        score = e.update(0.0, {"blink": 40.0, "session": 80.0})
-        self.assertAlmostEqual(score, w["blink"] * 40 + w["session"] * 80)
-        self.assertEqual(set(e.basis), {"blink", "session"})
+        score = e.update(0.0, {"blink": 40.0, "session": 80.0, "posture": 20.0})
+        self.assertAlmostEqual(score, w["blink"] * 40 + w["session"] * 80 + w["posture"] * 20)
+        self.assertEqual(set(e.basis), {"blink", "session", "posture"})
 
     def test_unavailable_indicator_is_excluded_not_counted_as_healthy(self):
         e = ev.WellnessEvaluator()

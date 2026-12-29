@@ -239,7 +239,7 @@ Keep each estimate separate:
 
 - `blink.py`: EAR, closure state and blink events.
 - `distance.py`: calibrated relative face-size or landmark measurement.
-- `posture.py`: calibrated posture features, only when required landmarks are visible.
+- `posture.py`: calibrated posture features, only when required landmarks are visible. (As built: `camera/pose.py` runs MediaPipe Pose on its own thread; `posture/` holds the measures, calibration and tracker with no Qt or MediaPipe dependency; see 7.7.)
 - `landmarks.py`: shared landmark extraction and validation.
 
 Thresholds should be centralised and easy to tune. Missing or low-confidence landmarks must result in an unavailable state, not a fabricated measurement.
@@ -286,6 +286,40 @@ The Ayah provider should return structured content containing:
 
 Do not hard-code unverified text or generate Qur'anic wording. If a verified source is unavailable, show a clear unavailable state or defer the feature.
 
+### 7.7 Posture monitoring (as built)
+
+```text
+camera worker thread                       pose thread               UI thread
+  frame -> face landmarks -> blink           |                          |
+        -> PostureRuntime.on_frame --copy--> PoseThread (5/s)          |
+        <- PostureRuntime.poll  <-results--  MediaPipe Pose lite        |
+           PostureTracker (rolling median, sustained deviation)        |
+           CalibrationSession (median baseline, validity checks)       |
+        -> WellnessMonitor (posture = third indicator)                  |
+        == posture_changed / calibration_finished / wellness_changed ==> PosturePanel, WellnessPanel
+                                                                      MainWindow saves the baseline (QSettings)
+```
+
+- Measures (per frame): shoulder tilt, head offset sideways and head height above the shoulders (in shoulder widths), shoulder midpoint shift sideways and up/down, and apparent shoulder width (leaning towards or away from the screen). Each has a tolerance; the deviation is the largest smoothed difference in tolerance units.
+- A frame is usable only if both ears and both shoulders are visible enough and the shoulders are not well below the frame.
+- States: not calibrated, measuring, unavailable, good alignment, temporary shift, sustained deviation, returning to alignment. Unavailable is never scored as poor.
+- Weights with all indicators: blink 48%, session 32%, posture 20%. Without posture: blink 60%, session 40%.
+- Pose inference never blocks the blink loop: the worker only copies a frame now and then and collects finished results.
+
+### 7.8 Posture correction alerts (as built)
+```text
+posture_changed (PostureStatus) --> PostureAlertController --> PostureAlertManager (pure, caller time)
+BreakController state (reminder/break) -- blocked -->   |              IDLE -> SUSTAINING -> ALERTING
+                                                         v
+                                   PostureAlertWindow: dim layer per screen (click-through, no focus)
+                                                       + card (Dismiss, Snooze; no keyboard focus)
+                                   visibility_changed --> MainWindow hides / restores the grass overlay
+```
+- Input: the tracker's smoothed deviation. Usable only for a running pose model, a scored state and a reading that is not held; readings older than 3 s count as unavailable.
+- Only time above the alert threshold counts toward the sustain time. The band between the recover level (0.8) and the threshold pauses it; below 0.8 resets it.
+- Closing: automatic after the recovery time below 0.8, Dismiss (latched until a genuine recovery, plus cooldown), Snooze (quiet for the snooze time), or blocked/unavailable/disabled.
+- The alert never changes the wellness score or the baseline.
+
 ## 8. State Model
 
 Suggested application states:
@@ -319,6 +353,8 @@ BREAK                              |
 The user may pause or stop monitoring from supported states. Camera failure should move the application into a recoverable error or paused state, not leave stale values displayed as current.
 
 ## 9. Data and Settings
+
+As built, the local settings file (`~/.config/TouchGrass/TouchGrass.conf`) holds the break settings and the posture calibration baseline (numbers describing the calibrated position, its camera resolution, frame count and date). No images or landmark streams are stored.
 
 Persist only the settings needed for the product experience.
 

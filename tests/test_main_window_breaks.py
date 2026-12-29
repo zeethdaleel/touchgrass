@@ -33,13 +33,17 @@ class FakeWorker(QObject):
     frame_ready = pyqtSignal(object)
     status_changed = pyqtSignal(str, str)
     wellness_changed = pyqtSignal(object)
+    posture_changed = pyqtSignal(object)
+    calibration_finished = pyqtSignal(object)
     finished = pyqtSignal()
     instances = []
+    pose_detector_factory = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.running = False
         self.calls = []
+        self.posture_calls = []       # Posture commands, kept apart from the break commands.
         self.monitor = None           # Optional: a WellnessMonitor driven in virtual time.
         self.virtual_now = 0.0
         FakeWorker.instances.append(self)
@@ -64,6 +68,15 @@ class FakeWorker(QObject):
 
     def request_reset_counter(self):
         pass
+
+    def set_posture_baseline(self, baseline):
+        self.posture_calls.append(("baseline", baseline))
+
+    def request_posture_calibration(self):
+        self.posture_calls.append(("calibrate",))
+
+    def cancel_posture_calibration(self):
+        self.posture_calls.append(("cancel",))
 
     def request_break_start(self):
         self.calls.append(("start",))

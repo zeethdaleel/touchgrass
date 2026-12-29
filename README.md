@@ -14,7 +14,10 @@ Implemented:
 - **M4:** a live wellness assessment from blink behaviour and monitoring-session time, shown in the window and driving the grass (see below).
 - **M5:** break reminders and break management: a reminder window, a countdown, and a completed break that reduces the session penalty (see "Break reminders").
 
-Not implemented yet: distance and posture estimation (see "Distance and posture"), Qur'an Reflection Mode, saved calibration or history. Only the break settings are saved.
+- **Posture:** approximate head and shoulder alignment against a personal calibration, as a third wellness indicator (see "Posture monitoring").
+- **Posture correction alerts:** a full-screen reminder with a stick-figure picture when poor posture lasts a few seconds, closing by itself once you sit upright again (see "Posture correction alerts").
+
+Not implemented yet: relative screen-distance estimation (see "Screen distance"), Qur'an Reflection Mode, session history. The break settings, the posture alert settings and the posture calibration are saved locally.
 
 ## Wellness assessment
 
@@ -26,8 +29,11 @@ Start monitoring and the window shows the overall score (0 to 100), the current 
 
 | Part | What it measures | Score 0-100 |
 |---|---|---|
-| Blink behaviour (weight 60%) | Blinks per minute over a rolling 60 s window | 100 at 15 or more blinks/min, 0 at 5 or fewer, linear in between. Capped at 35 during a sustained low rate. |
-| Session duration (weight 40%) | Uninterrupted time in this TouchGrass monitoring session | 100 up to 20 min, 0 from 90 min, linear in between. |
+| Blink behaviour (weight 48%) | Blinks per minute over a rolling 60 s window | 100 at 15 or more blinks/min, 0 at 5 or fewer, linear in between. Capped at 35 during a sustained low rate. |
+| Session duration (weight 32%) | Uninterrupted time in this TouchGrass monitoring session | 100 up to 20 min, 0 from 90 min, linear in between. |
+| Posture alignment (weight 20%) | Head and shoulder alignment compared with your calibration | See "Posture monitoring". Left out until you calibrate. |
+
+Indicators without a valid reading are left out and the others renormalised, so their ratio is kept. Without posture (not calibrated, or not visible), blink counts 60% and session 40%, as before. The panel shows each indicator's share right now, or "not counted".
 
 The **overall score** is the weighted mean of the indicators that have a valid reading, smoothed over time: it falls with a 15 s time constant and recovers more slowly (30 s). The grass growth is 0 at an overall score of 85 or more and 1 at 25 or less, linear in between. Every number above is in the "Wellness monitoring" section of [`src/config.py`](src/config.py).
 
@@ -44,9 +50,83 @@ How it behaves:
 
 Tick **Demo mode (simulated wellness)** to drive the overall score and the grass from a slider instead of the webcam. A banner marks the whole panel as simulated, and the real measurements keep showing. Demo mode also speeds up the break timers (see "Break reminders"). Demo controls are disabled unless demo mode is on. The grass density and height sliders are ordinary settings and always work.
 
-### Distance and posture
+### Screen distance
 
-I checked whether relative screen distance can be estimated from the landmarks already in use. The distance between the outer eye corners is available with no extra model, but on this webcam it varied by 1.8% frame to frame, and a 1 s average still moved about 4.7% while sitting still. Turning the head also shrinks it, which looks like moving away. A usable "too close" indicator would need a calibration step, a tolerance of 10 to 15%, and yaw compensation. Posture needs shoulders, which the face model does not provide, so it would need MediaPipe's pose model (another download and more CPU). Neither was added, to keep the core stable. They are candidates for a later milestone.
+I checked whether relative screen distance can be estimated from the face landmarks. The distance between the outer eye corners varied by 1.8% frame to frame on this webcam, and a 1 s average still moved about 4.7% while sitting still. Turning the head also shrinks it, which looks like moving away. A usable "too close" indicator would need its own calibration, a 10 to 15% tolerance and yaw compensation, so it is not included.
+
+## Posture monitoring
+
+Posture is an **approximate head and shoulder alignment indicator** compared with your own calibrated position. It does not measure spinal curvature and is not a medical or ergonomic assessment. It runs locally with MediaPipe Pose Landmarker (lite), on the same frames the camera already captures, on its own thread at 5 inferences per second. No second camera stream is opened.
+
+**Calibrating** (never automatic):
+
+1. Start monitoring and sit in your normal, comfortable upright position, with your head and both shoulders in view.
+2. Press **Calibrate Posture** in the Posture panel. An instruction and a progress bar appear.
+3. Hold still for about 6 seconds. The baseline is the median of each measure over the usable frames.
+4. A confirmation appears, and the button becomes **Recalibrate Posture**. **Cancel Calibration** stops it at any time, and **Clear Calibration** removes it.
+
+Calibration is refused, with a reason, if fewer than 15 usable frames were captured (head or shoulders not visible, too dark) or if you moved too much. A refused or cancelled calibration keeps the previous one. The baseline is saved in the local settings file, so it survives restarts. Only numbers that describe your calibrated position are stored, never images, and nothing is sent anywhere.
+
+**What is compared**, each with its own tolerance (in `POSTURE_TOLERANCE`):
+
+- shoulder tilt;
+- the head's offset sideways and its height above the shoulders (lower usually means leaning forward or slumping);
+- the shoulder midpoint's shift sideways and up or down;
+- how wide the shoulders appear (wider means leaning towards the screen).
+
+The camera's depth estimate (z) varied about as much as its own size from frame to frame on this webcam, so it is not used. Forward lean comes from the 2D cues above. A laptop camera rarely sees the hips, so the torso is judged from the shoulders only.
+
+**How it behaves:**
+
+- Each measure is a rolling median over 4 s, so single frames and quick movements do not count. The deviation shown is the largest difference, in tolerance units ("0.4x, within tolerance").
+- **Temporary shift:** out of tolerance for less than 30 s. Its cost to the posture score builds up slowly and is capped, so a brief lean costs almost nothing.
+- **Sustained deviation:** out of tolerance for 30 s. The full cost can apply, gradually.
+- **Returning to alignment:** back within tolerance. The cost drains away over 20 s, so recovery is gradual too.
+- **Unavailable:** landmarks lost for more than 5 s. Posture is then left out of the overall score, never counted as poor. If posture had been available, the overall score cannot rise during the first 60 s of the gap.
+- A calibration made at a different camera resolution is not used, and the panel asks you to recalibrate.
+
+Posture can lower the overall score by at most its 20% weight. The overall score's usual smoothing applies on top.
+
+**Performance, measured on this laptop** (Zorin OS, webcam at 640x480, about 20 s per run, two runs each):
+
+| | Camera loop | CPU (share of one core) |
+|---|---|---|
+| Posture off | 15.6 fps | 148% |
+| Posture on (pose 5.0/s, about 24 ms per inference) | 15.7 fps | 160% |
+
+Pose inference does not lower the camera frame rate: it runs on its own thread and only a copy of about one frame in three is handed to it. Set `POSTURE_ENABLED = False` or lower `POSE_FPS` in `config.py` to save CPU. The camera itself delivers 30 fps, but the frame-rate limiter from M1 processes only about every other frame (see "Known limitations").
+
+## Posture correction alerts
+When your posture stays clearly away from your calibrated position for a few seconds, the desktop is dimmed and a card in the middle of the screen says **"Time to fix your posture"**. The card shows two stick figures drawn with QPainter (slouching and upright, no image files) and the line "Sit upright, relax your shoulders and reposition yourself comfortably." It needs a posture calibration and runs only while monitoring runs.
+
+**When it appears**
+- It uses the tracker's smoothed deviation (the 4 s rolling median, in tolerance units against your baseline), so single frames and quick movements never count.
+- Only time with the deviation above the alert threshold (default 1.5x your tolerance, above the 1.0x "temporary shift" level) counts toward the sustain time (default 6 s). Between 0.8x and the threshold the timer pauses. Below 0.8x it resets, so looking sideways, stretching or shifting in your seat and coming back does not alert.
+- Never while posture is unavailable (landmarks missing, shoulders out of view, pose model not running, held readings during a brief tracking loss), not calibrated, or calibrated at another resolution. Those readings stop and reset the timer and close an open alert.
+- Never while a break reminder is waiting or a break is running, or while monitoring is stopped. If one of these starts during an alert, the alert closes and the break reminder is left alone.
+
+**How it goes away**
+- **By itself** once the deviation stays below 0.8x for the recovery time (default 4 s).
+- **Dismiss** (or Esc, or closing the card) hides it now. It does not come back for the same slouch: a new alert needs a genuine recovery (the recovery time below 0.8x) and the cooldown to pass.
+- **Snooze** hides it and silences alerts for the snooze time (default 10 min). If you are still slouching after that, a new alert follows.
+- After any alert closes there is a cooldown (default 5 min) before the next one.
+
+The alert never resets the wellness score or the calibration. The posture indicator and the score keep updating underneath. There is only ever one alert. The grass overlay is hidden while the alert shows and comes back afterwards (the overlay checkbox is not changed).
+
+**Settings.** **Settings...** has an on/off switch, the sensitivity (threshold), the sustain time, the recovery time, the cooldown and the snooze length. Defaults and limits are in the "Posture correction alerts" section of [`src/config.py`](src/config.py) (`POSTURE_ALERT_*`).
+
+### Linux behaviour of the alert
+Tested on Zorin OS (GNOME Shell 46, Wayland session, Qt through XWayland), with the window stack read through X properties and real clicks injected through XTEST:
+
+| Check | Result under XWayland |
+|---|---|
+| Coverage | The dim layer covers the work area, 1920x1028 of the 1920x1080 screen. GNOME keeps managed windows out of the top bar, so the top bar stays visible. One dim layer is created per screen. |
+| Stacking | The card is above the dim, and the dim is above ordinary windows, the main window and the grass overlay. The alert raises itself again 150 ms after it appears, as the break reminder does. |
+| Keyboard focus | Not taken: the active window was the same before and after the alert appeared. The card still takes mouse clicks. |
+| Dim | Translucent dark green at alpha 150 (59%), on a 32-bit ARGB window. It is click-through: a click on the dimmed area reached the window underneath. |
+| Dismiss, Snooze | Both work with real clicks. Auto-dismiss, cooldown, no repeat and snooze were checked on the real desktop too. |
+| Blur | Not available. GNOME offers no blur protocol to applications, so the desktop is dimmed, not blurred. The desktop is never captured. |
+| Native Wayland (`QT_QPA_PLATFORM=wayland`) | Untested for the alert. Windows there cannot be positioned or kept on top, so only the card is shown, with no dim layer (the fallback). Use the default XWayland. |
 
 ## Break reminders
 
@@ -63,7 +143,7 @@ Nothing counts down until you press Start Break. You can also start a break your
 
 **The reminder window is separate from the grass overlay.** The overlay stays click-through. The reminder is an ordinary window that accepts clicks, stays above other windows, and appears without taking keyboard focus, so a keystroke meant for your work is not swallowed. It is always the one reminder window, so reminders and countdowns cannot be duplicated.
 
-**Settings.** Press **Settings...** in the main window to turn reminders on or off and to set the work interval, the break length and the Remind Me Later delay. Changes apply at once and are saved (in `~/.config/TouchGrass/TouchGrass.conf`, break settings only; no camera data is ever saved). A break already running keeps the length it started with. Defaults and limits are in the "Break reminders" section of [`src/config.py`](src/config.py).
+**Settings.** Press **Settings...** in the main window to turn reminders on or off and to set the work interval, the break length and the Remind Me Later delay. Changes apply at once and are saved (in `~/.config/TouchGrass/TouchGrass.conf`, with the posture alert settings and calibration numbers; no camera data is ever saved). A break already running keeps the length it started with. Defaults and limits are in the "Break reminders" section of [`src/config.py`](src/config.py).
 
 **How breaks change the wellness assessment**
 
@@ -194,12 +274,15 @@ Click **Start monitoring**. Calibration takes about 35 seconds before a blink ra
 
 ## Tests
 
-The tests use only the standard library. They cover blink-rate calculations with synthetic timestamps, sustained low blinking and recovery, session timing, scoring, whole-session scenarios (missed blink, tracking loss, camera disconnection), the worker with a fake camera, and the window (growth sync between the preview and the overlay, demo mode, layout). For breaks they cover reminder timing, snooze, duplicate prevention, the countdown, early end, stop/restart and camera failure during a reminder or a break, break credit and gradual wellness recovery, saved settings, demo-mode timing, and one end-to-end simulation of the wellness monitor, break workflow, window, preview and overlay together.
+The tests use only the standard library. They cover blink-rate calculations with synthetic timestamps, sustained low blinking and recovery, session timing, scoring, whole-session scenarios (missed blink, tracking loss, camera disconnection), the worker with a fake camera, and the window (growth sync between the preview and the overlay, demo mode, layout). For breaks they cover reminder timing, snooze, duplicate prevention, the countdown, early end, stop/restart and camera failure during a reminder or a break, break credit and gradual wellness recovery, saved settings, demo-mode timing, and one end-to-end simulation of the wellness monitor, break workflow, window, preview and overlay together. For posture they use synthetic landmark sequences: measure extraction, calibration (steady, wild frames, not visible, too few frames, movement, a shift halfway), sustained deviations, brief movements, tracking loss and recovery, saving and loading after a restart, the weights and their renormalisation, grass smoothness and overlay sync, the pose thread's rate, and a slow pose model not slowing the blink loop.
 
 ```bash
 python -m unittest discover -s tests
 QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_main_window*.py"   # with real fonts, on a desktop
+QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_posture_ui.py"
+QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_posture_alerts.py"
 ```
+For posture alerts the tests use virtual time: small and large deviations, sustained triggering, brief movements and flicker around the threshold, the hysteresis band, auto-dismiss, Dismiss and Snooze (including the buttons), cooldown, no repeat while the same deviation continues, a single alert window, missing landmarks, low-confidence and stale readings (camera loss), disabling, saved settings and the Settings window, and, through the main window, break reminder and countdown interaction, hiding and restoring the grass overlay, camera disconnection, stop and shutdown, and that the score and the saved calibration are not touched.
 
 ## Configuration
 
@@ -219,6 +302,14 @@ src/
   app/settings.py          saved break settings (QSettings)
   services/
     break_manager.py       break reminder, snooze and countdown logic (no Qt)
+  camera/pose.py           MediaPipe Pose on its own thread (5/s)
+  camera/posture_runtime.py  pose thread, tracker and calibration inside the camera worker
+  posture/                 no Qt/MediaPipe dependency
+    features.py            alignment measures from landmarks, deviations, tolerances
+    calibration.py         median baseline and the reasons a calibration is refused
+    tracker.py             rolling median, sustained deviation, gradual penalty and recovery
+    alerts.py              when to show and close a posture alert (no Qt)
+    status.py              what the worker reports to the panel
   wellness/                no Qt/OpenCV dependency
     blink_rate.py          rolling blink rate, smoothing, sustained-low detection
     session.py             monitoring-session timing and break detection
@@ -236,21 +327,37 @@ src/
     break_dialog.py        the reminder / countdown / completion window
     break_controller.py    connects the break logic, the window and a timer
     settings_dialog.py     break settings window
+    posture_panel.py       posture status, calibration controls and deviation
+    posture_alert_window.py   dim layers, the alert card and the stick figures
+    posture_alert_controller.py  connects the alert logic, the window and a timer
     overlay.py             transparent click-through desktop overlay
 tests/                     unit and integration tests (unittest)
 scripts/download_model.py  one-time model download
 models/                    downloaded model (not committed)
 ```
 
+## Known limitations
+
+- **Frame rate:** the camera delivers 30 fps, but the processing limiter from M1 (`PROCESSING_FPS = 30`) schedules the next frame at "now + 1/30 s". Frames arrive at that same spacing, so jitter makes it skip every other one, and about 15.7 fps are processed. Processing all 30 fps works (tested by setting `PROCESSING_FPS = 40`) but raises CPU from about 148% to 181% of one core with posture off, and to about 197% with posture on. It has not been changed.
+- **Posture needs your shoulders in view.** On this laptop the shoulders sit right at the bottom edge of the image. Leaning back or tilting the screen may move them out of view, and posture then shows as unavailable.
+- **Posture is camera-relative.** Moving the laptop or the screen angle changes the picture, not your posture. Recalibrate after such changes.
+- **No depth:** forward lean is inferred from 2D cues, so a change in seat height can look like slumping.
+- **Posture alerts dim the work area, not the top bar,** and the desktop is not blurred (see "Linux behaviour of the alert").
+- **Posture alert defaults are first guesses.** In a live test, a clear forward slouch reached about 1.5x to 1.9x tolerance, so the default threshold of 1.5x needs a clear slouch. Lower it in Settings for a more sensitive alert.
+- **Thresholds are first guesses.** The tolerances in `POSTURE_TOLERANCE` were set from synthetic tests and a short live session, not from a study.
+
 ## Troubleshooting
 
 - **"Could not open camera"**: close other apps using the webcam, check `ls /dev/video*`, confirm your user is in the `video` group, or change `CAMERA_INDEX`.
-- **"Face landmark model not found"**: run `python scripts/download_model.py`.
+- **"Face landmark model not found"** or **"Pose model not found"**: run `python scripts/download_model.py`. It downloads both models. Without the pose model, posture shows as unavailable and everything else works.
+- **Posture says "Unavailable: shoulders outside the frame"** or calibration fails as not visible: sit back a little or tilt the screen so both shoulders are in view.
+- **Calibrate Posture is greyed out**: start monitoring first.
 - **Missing package message**: re-run `pip install -r requirements.txt` inside the virtual environment.
 - **No face detected**: face the camera in good light. The EAR shows an em dash when no measurement exists.
 - **Qt platform errors on Wayland**: the app runs through XWayland by default. Try `QT_QPA_PLATFORM=xcb python src/main.py`.
 - **The reminder does not appear**: check that monitoring is running (reminders count monitoring time), that reminders are on in **Settings...**, and that the interval has passed. The status line under the buttons shows the time left. Try Demo mode to see it in seconds.
 - **The reminder appears behind the grass or takes focus**: you are probably on native Wayland. Start with `QT_QPA_PLATFORM=xcb`.
+- **The posture alert never appears**: calibrate first, keep your shoulders in view, check that alerts are on in **Settings...**, and remember the cooldown (5 min) and snooze after an earlier alert. A break reminder or a break also holds alerts back.
 - **Start monitoring is greyed out**: a break is in progress. It becomes available when the break ends.
 - **Overlay checkbox is disabled**: Qt is running on native Wayland. Start with `QT_QPA_PLATFORM=xcb`.
 - **Qt prints "Ignoring XDG_SESSION_TYPE=wayland on Gnome"**: harmless. It only reports that Qt uses XWayland.

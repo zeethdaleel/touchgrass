@@ -112,6 +112,7 @@ class WellnessPanel(QGroupBox):
         self._rows: Dict[str, _IndicatorRow] = {
             "blink": _IndicatorRow(indicators, 0),
             "session": _IndicatorRow(indicators, 1),
+            "posture": _IndicatorRow(indicators, 2),
         }
         indicators.setColumnStretch(1, 1)
 
@@ -130,7 +131,7 @@ class WellnessPanel(QGroupBox):
         layout.addLayout(indicators)
         layout.addWidget(disclaimer)
 
-        self._labels = {"blink": "Blink behaviour", "session": "Session duration"}
+        self._labels = {"blink": "Blink behaviour", "session": "Session duration", "posture": "Posture alignment"}
         self.clear("Monitoring is stopped. Start monitoring for an assessment.")
 
     def set_demo(self, enabled: bool) -> None:
@@ -191,4 +192,10 @@ class WellnessPanel(QGroupBox):
         for indicator in snapshot.indicators:
             row = self._rows.get(indicator.key)
             if row is not None:
-                row.show_indicator(indicator, f"{indicator.weight * 100:.0f}%", indicator.label)
+                # The share shown is the indicator's weight right now. Unavailable ones are not counted.
+                share = f"{indicator.weight * 100:.0f}%" if indicator.score is not None else "not counted"
+                row.show_indicator(indicator, share, indicator.label)
+        shown = {indicator.key for indicator in snapshot.indicators}
+        for key, row in self._rows.items():
+            if key not in shown:
+                row.show_indicator(None, "not counted", self._labels[key])

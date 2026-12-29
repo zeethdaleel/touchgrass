@@ -64,6 +64,7 @@ def configured_weights() -> Mapping[str, float]:
     raw = {
         "blink": max(0.0, config.WELLNESS_WEIGHT_BLINK),
         "session": max(0.0, config.WELLNESS_WEIGHT_SESSION),
+        "posture": max(0.0, config.WELLNESS_WEIGHT_POSTURE),
     }
     total = sum(raw.values())
     if total <= 0.0:
@@ -87,6 +88,13 @@ class WellnessEvaluator:
     @property
     def weights(self) -> Mapping[str, float]:
         return self._weights
+
+    def effective_weights(self, scores: Mapping[str, Optional[float]]) -> Mapping[str, float]:
+        """Each indicator's share of the overall score, with unavailable indicators left out
+        and the others renormalised (so their ratio is unchanged). Unavailable ones get 0."""
+        used = {k for k, v in scores.items() if v is not None and self._weights.get(k, 0.0) > 0.0}
+        total = sum(self._weights[k] for k in used)
+        return {k: (self._weights.get(k, 0.0) / total if k in used and total > 0 else 0.0) for k in scores}
 
     @property
     def score(self) -> Optional[float]:

@@ -5,16 +5,16 @@ through a Qt signal. This module has no Qt, OpenCV or MediaPipe dependency.
 """
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 
 @dataclass(frozen=True)
 class Indicator:
     """One part of the wellness assessment."""
 
-    key: str                  # "blink" or "session"
+    key: str                  # "blink", "session" or "posture"
     label: str                # Human-readable name.
-    weight: float             # Share of the overall score, 0..1 (before unavailable data is excluded).
+    weight: float             # Share of the overall score right now, 0..1 (0 when not counted).
     score: Optional[float]    # 0..100, or None when no valid measurement exists.
     status: str               # Short text, so state is never shown by colour alone.
     detail: str               # For example "12.4 blinks/min".
@@ -39,3 +39,4 @@ class WellnessSnapshot:
     on_break: bool                    # True while the face has been absent long enough to count as a break.
     indicators: Tuple[Indicator, ...]
     paused: bool = False              # True during a break the user started: the assessment is held.
+    posture: Any = None               # posture.tracker.PostureReading, or None when not provided.

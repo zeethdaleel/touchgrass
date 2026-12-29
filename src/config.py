@@ -13,6 +13,11 @@ FACE_LANDMARKER_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
     "face_landmarker/float16/1/face_landmarker.task"
 )
+POSE_LANDMARKER_MODEL_PATH = PROJECT_ROOT / "models" / "pose_landmarker_lite.task"
+POSE_LANDMARKER_MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+    "pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
+)
 
 # --- Camera ----------------------------------------------------------------
 CAMERA_INDEX = 0            # /dev/video0. Some laptops expose metadata nodes as video1.
@@ -120,9 +125,12 @@ SESSION_FULL_SCORE_MIN = 20.0     # Uninterrupted minutes up to here: session sc
 SESSION_ZERO_SCORE_MIN = 90.0     # Uninterrupted minutes from here: session score 0.
 SESSION_BREAK_ABSENCE_S = 120.0   # Face absent this long counts as a break (resets the timer).
 
-# Overall score: weighted mean of the indicators that are available.
-WELLNESS_WEIGHT_BLINK = 0.6
-WELLNESS_WEIGHT_SESSION = 0.4
+# Overall score: weighted mean of the indicators that are available. Unavailable indicators
+# (posture before calibration, for example) are left out and the rest renormalised, so without
+# posture blink and session keep their 60:40 ratio.
+WELLNESS_WEIGHT_BLINK = 0.48
+WELLNESS_WEIGHT_SESSION = 0.32
+WELLNESS_WEIGHT_POSTURE = 0.20
 WELLNESS_FALL_TAU_S = 15.0        # Score falls toward a worse value with this time constant.
 WELLNESS_RISE_TAU_S = 30.0        # Score recovers more slowly.
 WELLNESS_MAX_STEP_S = 2.0         # Longest time step used when smoothing (guards against stalls).
@@ -135,6 +143,68 @@ WELLNESS_GRASS_FULL_BELOW = 25.0
 
 # Demo mode only: starting value of the simulated wellness slider.
 WELLNESS_DEMO_DEFAULT = 50
+
+# --- Posture (approximate alignment, not a medical or spinal measurement) -----
+# MediaPipe Pose Landmarker (lite) runs on the frames the camera worker already captures, on its
+# own thread and at a lower rate than blink detection.
+POSTURE_ENABLED = True
+POSE_FPS = 5.0                       # Pose inferences per second.
+POSE_MIN_DETECTION_CONFIDENCE = 0.5
+POSE_MIN_PRESENCE_CONFIDENCE = 0.5
+POSE_MIN_TRACKING_CONFIDENCE = 0.5
+
+# A frame is usable only if both shoulders and both ears are visible enough and inside the frame.
+POSTURE_MIN_VISIBILITY = 0.6
+POSTURE_MAX_SHOULDER_Y = 1.05        # Shoulders may sit at the bottom edge, but not well below it.
+POSTURE_MIN_SHOULDER_WIDTH = 0.12    # Shoulder width as a fraction of the frame width.
+
+# Tolerance per measure: one "tolerance unit" of difference from your baseline.
+POSTURE_TOLERANCE = {
+    "shoulder_tilt": 6.0,            # degrees
+    "head_lateral": 0.12,            # head offset sideways, in shoulder widths
+    "head_height": 0.12,             # head height above the shoulders, in shoulder widths
+    "torso_lateral": 0.25,           # shoulder midpoint shift sideways, in baseline shoulder widths
+    "torso_drop": 0.20,              # shoulder midpoint shift up or down, in baseline shoulder widths
+    "torso_scale": 0.15,             # shoulder width change: leaning towards or away from the screen
+}
+
+POSTURE_WINDOW_S = 4.0               # Rolling window: the median of each measure over this time.
+POSTURE_DEVIATION_THRESHOLD = 1.0    # Above this (in tolerance units) you are out of alignment.
+POSTURE_RECOVER_THRESHOLD = 0.8      # Below this you are back in alignment (hysteresis).
+POSTURE_DEVIATION_POOR = 2.5         # At this deviation the posture score reaches 0.
+POSTURE_SUSTAIN_S = 30.0             # Out of alignment this long counts as a sustained deviation.
+POSTURE_RECOVER_S = 20.0             # Back in alignment this long clears the penalty completely.
+POSTURE_HOLD_S = 5.0                 # Keep the last reading this long after landmarks are lost.
+POSTURE_RESET_S = 60.0               # After this long without landmarks, start the window afresh.
+POSTURE_MISSING_HOLD_S = 60.0        # While posture is missing this long, the overall score cannot rise.
+
+# Personal calibration.
+POSTURE_CALIBRATION_S = 6.0          # Capture time.
+POSTURE_CALIBRATION_MIN_FRAMES = 15  # Usable frames needed.
+POSTURE_CALIBRATION_MIN_VALID = 0.6  # Share of the expected frames that must be usable.
+POSTURE_CALIBRATION_MAX_SPREAD = 0.5  # Allowed movement: robust spread per measure, in tolerance units.
+
+# --- Posture correction alerts -----------------------------------------------
+# A full-screen reminder when posture stays well away from your calibrated baseline. Deviation is
+# measured in tolerance units (1.0 = the edge of your calibrated tolerance) after the tracker's
+# rolling median, so single frames and quick movements never count. The user can change the first
+# six in Settings, and the choice is saved.
+POSTURE_ALERT_ENABLED = True
+POSTURE_ALERT_THRESHOLD = 1.5        # Smoothed deviation that starts the sustain timer (above the 1.0 "shifted" level).
+POSTURE_ALERT_SUSTAIN_S = 6.0        # The deviation must last this long before the alert (5-8 s is typical).
+POSTURE_ALERT_RECOVER_S = 4.0        # Back near your baseline this long before the alert closes itself (3-5 s).
+POSTURE_ALERT_COOLDOWN_MIN = 5.0     # After an alert closes, no new alert for this long.
+POSTURE_ALERT_SNOOZE_MIN = 10.0      # "Snooze" silences alerts for this long.
+# Limits applied to saved or entered settings.
+POSTURE_ALERT_THRESHOLD_RANGE = (1.1, 4.0)
+POSTURE_ALERT_SUSTAIN_RANGE_S = (3.0, 60.0)
+POSTURE_ALERT_RECOVER_RANGE_S = (2.0, 30.0)
+POSTURE_ALERT_COOLDOWN_RANGE_MIN = (0.5, 120.0)
+POSTURE_ALERT_SNOOZE_RANGE_MIN = (1.0, 120.0)
+POSTURE_ALERT_TICK_MS = 250          # How often the alert logic runs between posture updates.
+POSTURE_ALERT_STALE_S = 3.0          # Posture data older than this is treated as unavailable (camera lost).
+POSTURE_ALERT_DIM_ALPHA = 150        # Darkness of the dimmed desktop, 0 (clear) to 255 (black).
+POSTURE_ALERT_RAISE_MS = 150         # Wait for the window manager to map the alert before raising it.
 
 # --- Break reminders ---------------------------------------------------------
 # Defaults for the break settings. The user can change the first four in Settings, and the

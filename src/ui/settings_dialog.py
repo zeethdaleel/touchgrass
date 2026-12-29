@@ -11,7 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 import config
-from app.settings import BreakSettings, default_break_settings
+from app.settings import BreakSettings, PostureAlertSettings, default_break_settings, default_posture_alert_settings
 from ui.wellness_panel import reserve_lines
 
 
@@ -27,7 +27,7 @@ def _spin(limits, step: float, decimals: int) -> QDoubleSpinBox:
 class SettingsDialog(QDialog):
     """Edit the break settings. ``settings()`` returns the values the user chose."""
 
-    def __init__(self, current: BreakSettings, demo: bool = False, parent=None) -> None:
+    def __init__(self, current: BreakSettings, demo: bool = False, parent=None, alerts: PostureAlertSettings = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("TouchGrass settings")
         self.setModal(True)
@@ -46,6 +46,25 @@ class SettingsDialog(QDialog):
         form.addRow("Break length", self.duration_spin)
         form.addRow("Remind Me Later waits", self.snooze_spin)
 
+        self.alert_checkbox = QCheckBox("Posture correction alerts")
+        self.alert_threshold_spin = QDoubleSpinBox()
+        self.alert_threshold_spin.setRange(*config.POSTURE_ALERT_THRESHOLD_RANGE)
+        self.alert_threshold_spin.setSingleStep(0.1)
+        self.alert_threshold_spin.setDecimals(1)
+        self.alert_threshold_spin.setSuffix("x tolerance")
+        self.alert_threshold_spin.setToolTip("How far from your calibrated posture counts as poor. Lower is more sensitive.")
+        self.alert_sustain_spin = self._seconds(config.POSTURE_ALERT_SUSTAIN_RANGE_S, "Poor posture must last this long before an alert.")
+        self.alert_recover_spin = self._seconds(config.POSTURE_ALERT_RECOVER_RANGE_S, "Good posture this long closes the alert by itself.")
+        self.alert_cooldown_spin = _spin(config.POSTURE_ALERT_COOLDOWN_RANGE_MIN, 1.0, 1)
+        self.alert_cooldown_spin.setToolTip("No new alert for this long after one closes.")
+        self.alert_snooze_spin = _spin(config.POSTURE_ALERT_SNOOZE_RANGE_MIN, 1.0, 1)
+        self.alert_snooze_spin.setToolTip("How long Snooze silences posture alerts.")
+        form.addRow(self.alert_checkbox)
+        form.addRow("Alert sensitivity (deviation)", self.alert_threshold_spin)
+        form.addRow("Alert after poor posture for", self.alert_sustain_spin)
+        form.addRow("Close after good posture for", self.alert_recover_spin)
+        form.addRow("Alert cooldown", self.alert_cooldown_spin)
+        form.addRow("Snooze lasts", self.alert_snooze_spin)
         self._demo_note = QLabel(
             f"Demo mode is on: break timers run {config.BREAK_DEMO_TIME_SCALE:g}x faster (simulated time). "
             "The values here stay in real minutes."
@@ -66,6 +85,34 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.buttons)
 
         self._load(current)
+        self._load_alerts(alerts or default_posture_alert_settings())
+
+    @staticmethod
+    def _seconds(limits, tip: str) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(*limits)
+        spin.setDecimals(0)
+        spin.setSuffix(" s")
+        spin.setToolTip(tip)
+        return spin
+
+    def _load_alerts(self, values: PostureAlertSettings) -> None:
+        self.alert_checkbox.setChecked(values.enabled)
+        self.alert_threshold_spin.setValue(values.threshold)
+        self.alert_sustain_spin.setValue(values.sustain_s)
+        self.alert_recover_spin.setValue(values.recover_s)
+        self.alert_cooldown_spin.setValue(values.cooldown_min)
+        self.alert_snooze_spin.setValue(values.snooze_min)
+
+    def alert_settings(self) -> PostureAlertSettings:
+        return PostureAlertSettings(
+            enabled=self.alert_checkbox.isChecked(),
+            threshold=self.alert_threshold_spin.value(),
+            sustain_s=self.alert_sustain_spin.value(),
+            recover_s=self.alert_recover_spin.value(),
+            cooldown_min=self.alert_cooldown_spin.value(),
+            snooze_min=self.alert_snooze_spin.value(),
+        ).validated()
 
     def _load(self, values: BreakSettings) -> None:
         self.enabled_checkbox.setChecked(values.enabled)
@@ -75,6 +122,7 @@ class SettingsDialog(QDialog):
 
     def _restore_defaults(self) -> None:
         self._load(default_break_settings())
+        self._load_alerts(default_posture_alert_settings())
 
     def settings(self) -> BreakSettings:
         return BreakSettings(

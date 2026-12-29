@@ -104,3 +104,127 @@ def save_break_settings(settings, values: BreakSettings) -> None:
     finally:
         settings.endGroup()
     settings.sync()
+
+
+# --- Posture calibration baseline ------------------------------------------------
+# Only the numbers that describe your calibrated position are stored (in the same local
+# settings file). No image or landmark stream is ever saved, and nothing is sent anywhere.
+_POSTURE_GROUP = "posture"
+_POSTURE_VERSION = 1
+_POSTURE_FLOATS = ("shoulder_tilt", "head_lateral", "head_height", "shoulder_mid_x", "shoulder_mid_y", "shoulder_width")
+
+
+def save_posture_baseline(settings, baseline) -> None:
+    settings.beginGroup(_POSTURE_GROUP)
+    try:
+        settings.remove("")
+        settings.setValue("version", _POSTURE_VERSION)
+        settings.setValue("frame_width", int(baseline.frame_width))
+        settings.setValue("frame_height", int(baseline.frame_height))
+        settings.setValue("samples", int(baseline.samples))
+        settings.setValue("created", str(baseline.created))
+        for name in _POSTURE_FLOATS:
+            settings.setValue(name, float(getattr(baseline, name)))
+    finally:
+        settings.endGroup()
+    settings.sync()
+
+
+def clear_posture_baseline(settings) -> None:
+    settings.beginGroup(_POSTURE_GROUP)
+    try:
+        settings.remove("")
+    finally:
+        settings.endGroup()
+    settings.sync()
+
+
+def load_posture_baseline(settings):
+    """The saved baseline, or None if there is none or it is damaged or out of range."""
+    from posture.features import PostureBaseline
+
+    settings.beginGroup(_POSTURE_GROUP)
+    try:
+        if not settings.contains("version"):
+            return None
+        if int(_as_float(settings.value("version"), -1)) != _POSTURE_VERSION:
+            return None
+        width = int(_as_float(settings.value("frame_width"), 0))
+        height = int(_as_float(settings.value("frame_height"), 0))
+        values = {name: _as_float(settings.value(name), float("nan")) for name in _POSTURE_FLOATS}
+        samples = int(_as_float(settings.value("samples"), 0))
+        created = str(settings.value("created", "") or "")
+    finally:
+        settings.endGroup()
+    if width <= 0 or height <= 0 or any(v != v for v in values.values()):
+        return None
+    sane = (
+        -60.0 <= values["shoulder_tilt"] <= 60.0
+        and -3.0 <= values["head_lateral"] <= 3.0
+        and -3.0 <= values["head_height"] <= 3.0
+        and -0.5 <= values["shoulder_mid_x"] <= 1.5
+        and -0.5 <= values["shoulder_mid_y"] <= 1.5
+        and 0.01 <= values["shoulder_width"] <= 2.0
+    )
+    if not sane:
+        return None
+    return PostureBaseline(width, height, samples=samples, created=created, **values)
+# --- Posture correction alerts ---------------------------------------------------
+_ALERT_GROUP = "posture_alert"
+@dataclass(frozen=True)
+class PostureAlertSettings:
+    enabled: bool = config.POSTURE_ALERT_ENABLED
+    threshold: float = config.POSTURE_ALERT_THRESHOLD      # Deviation (tolerance units) that counts as poor.
+    sustain_s: float = config.POSTURE_ALERT_SUSTAIN_S      # How long it must last before the alert.
+    recover_s: float = config.POSTURE_ALERT_RECOVER_S      # How long good posture must last to close it.
+    cooldown_min: float = config.POSTURE_ALERT_COOLDOWN_MIN
+    snooze_min: float = config.POSTURE_ALERT_SNOOZE_MIN
+    def validated(self) -> "PostureAlertSettings":
+        return replace(
+            self,
+            enabled=bool(self.enabled),
+            threshold=_clamp(self.threshold, config.POSTURE_ALERT_THRESHOLD_RANGE),
+            sustain_s=_clamp(self.sustain_s, config.POSTURE_ALERT_SUSTAIN_RANGE_S),
+            recover_s=_clamp(self.recover_s, config.POSTURE_ALERT_RECOVER_RANGE_S),
+            cooldown_min=_clamp(self.cooldown_min, config.POSTURE_ALERT_COOLDOWN_RANGE_MIN),
+            snooze_min=_clamp(self.snooze_min, config.POSTURE_ALERT_SNOOZE_RANGE_MIN),
+        )
+    @property
+    def cooldown_s(self) -> float:
+        return self.cooldown_min * 60.0
+    @property
+    def snooze_s(self) -> float:
+        return self.snooze_min * 60.0
+def default_posture_alert_settings() -> PostureAlertSettings:
+    """Defaults from config (read at call time so they can be tuned or patched)."""
+    return PostureAlertSettings(
+        enabled=config.POSTURE_ALERT_ENABLED,
+        threshold=config.POSTURE_ALERT_THRESHOLD,
+        sustain_s=config.POSTURE_ALERT_SUSTAIN_S,
+        recover_s=config.POSTURE_ALERT_RECOVER_S,
+        cooldown_min=config.POSTURE_ALERT_COOLDOWN_MIN,
+        snooze_min=config.POSTURE_ALERT_SNOOZE_MIN,
+    ).validated()
+_ALERT_KEYS = ("threshold", "sustain_s", "recover_s", "cooldown_min", "snooze_min")
+def load_posture_alert_settings(settings) -> PostureAlertSettings:
+    defaults = default_posture_alert_settings()
+    settings.beginGroup(_ALERT_GROUP)
+    try:
+        values = {
+            key: _as_float(settings.value(key, getattr(defaults, key)), getattr(defaults, key))
+            for key in _ALERT_KEYS
+        }
+        enabled = _as_bool(settings.value("enabled", defaults.enabled), defaults.enabled)
+    finally:
+        settings.endGroup()
+    return PostureAlertSettings(enabled=enabled, **values).validated()
+def save_posture_alert_settings(settings, values: PostureAlertSettings) -> None:
+    values = values.validated()
+    settings.beginGroup(_ALERT_GROUP)
+    try:
+        settings.setValue("enabled", values.enabled)
+        for key in _ALERT_KEYS:
+            settings.setValue(key, getattr(values, key))
+    finally:
+        settings.endGroup()
+    settings.sync()

@@ -18,9 +18,8 @@ from PyQt5.QtGui import QImage
 import config
 from camera.blink import BlinkDetector, mean_ear
 from camera.landmarks import EyePoints, FaceLandmarkDetector, LandmarkerInitError
+from camera.posture_runtime import PostureRuntime
 from wellness.monitor import WellnessMonitor
-
-
 class Status:
     """Monitoring states reported to the UI."""
 
@@ -49,9 +48,16 @@ class CameraWorker(QThread):
     frame_ready = pyqtSignal(object)           # FrameResult
     status_changed = pyqtSignal(str, str)      # Status value, human-readable detail
     wellness_changed = pyqtSignal(object)      # wellness.models.WellnessSnapshot (immutable)
+    posture_changed = pyqtSignal(object)       # posture.status.PostureStatus (immutable)
+    calibration_finished = pyqtSignal(object)  # posture.calibration.CalibrationResult (immutable)
+
+    # Tests replace this to run without the pose model.
+    pose_detector_factory = None
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        # Commands for posture (baseline, calibration), applied in the worker thread.
+        self._posture_commands: "queue.SimpleQueue" = queue.SimpleQueue()
         self._stop_event = threading.Event()
         self._reset_event = threading.Event()
         # Commands from the UI thread for the wellness monitor, applied in the worker thread.
@@ -71,6 +77,16 @@ class CameraWorker(QThread):
     def request_break_end(self, credit: float) -> None:
         """A break ended. ``credit`` (0..1) is the share of it that was taken."""
         self._break_commands.put(("resume", credit))
+
+    def set_posture_baseline(self, baseline) -> None:
+        """Use this calibration baseline (a PostureBaseline), or None to stop scoring posture."""
+        self._posture_commands.put(("baseline", baseline))
+
+    def request_posture_calibration(self) -> None:
+        self._posture_commands.put(("calibrate", None))
+
+    def cancel_posture_calibration(self) -> None:
+        self._posture_commands.put(("cancel", None))
 
     # --- Worker thread -------------------------------------------------------
     def run(self) -> None:
@@ -132,18 +148,29 @@ class CameraWorker(QThread):
         blinks = BlinkDetector()
         min_interval = 1.0 / max(config.PROCESSING_FPS, 1)
         wellness_interval = 1.0 / max(config.WELLNESS_UPDATE_HZ, 0.1)
-        failures = 0
         start = time.monotonic()
-        next_frame_time = start
         # One monitor per monitoring session: stopping and restarting begins a fresh session.
         wellness = WellnessMonitor(start)
-        next_wellness_time = start
+        # Posture runs on the same frames; its pose inference has its own thread (camera/pose.py).
+        posture = PostureRuntime(self.pose_detector_factory)
+        posture.start()
+        try:
+            self._frame_loop(capture, detector, blinks, wellness, posture, start, min_interval, wellness_interval)
+        finally:
+            interrupted = posture.stop()
+            if interrupted is not None:
+                self.calibration_finished.emit(interrupted)
 
+    def _frame_loop(self, capture, detector, blinks, wellness, posture, start, min_interval, wellness_interval) -> None:
+        failures = 0
+        next_frame_time = start
+        next_wellness_time = start
         while not self._stop_event.is_set():
             if self._reset_event.is_set():
                 self._reset_event.clear()
                 blinks.reset()
             self._apply_break_commands(wellness)
+            self._apply_posture_commands(posture)
 
             ok, frame = capture.read()
             if not ok or frame is None:
@@ -164,13 +191,17 @@ class CameraWorker(QThread):
                 frame = cv2.flip(frame, 1)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
+            posture.on_frame(rgb, now)               # Copied before the eye markers are drawn.
             eyes = detector.detect(rgb, int((now - start) * 1000))
             ear = mean_ear(eyes.left, eyes.right) if eyes is not None else None
             blinked = blinks.update(ear, now)
-            wellness.update(now, ear is not None, blinked)
+            for result in posture.poll(now):
+                self.calibration_finished.emit(result)
+            wellness.update(now, ear is not None, blinked, posture=posture.reading(now))
             if now >= next_wellness_time:
                 next_wellness_time = now + wellness_interval
                 self.wellness_changed.emit(wellness.snapshot())
+                self.posture_changed.emit(posture.status(now))
 
             if ear is None:
                 self._emit_status(Status.NO_FACE, "No face detected. Face the camera.")
@@ -183,6 +214,28 @@ class CameraWorker(QThread):
             height, width = rgb.shape[:2]
             image = QImage(rgb.data, width, height, 3 * width, QImage.Format_RGB888).copy()
             self.frame_ready.emit(FrameResult(image, ear, blinks.blink_count, ear is not None))
+
+    def _apply_posture_commands(self, posture: PostureRuntime) -> None:
+        while True:
+            try:
+                command, value = self._posture_commands.get_nowait()
+            except queue.Empty:
+                return
+            if command == "baseline":
+                posture.set_baseline(value)
+            elif command == "calibrate":
+                if not posture.start_calibration(time.monotonic()):
+                    from posture.calibration import CalibrationOutcome, CalibrationResult
+
+                    status = posture.status(time.monotonic())
+                    reason = status.problem or "Posture cannot be measured right now."
+                    self.calibration_finished.emit(
+                        CalibrationResult(CalibrationOutcome.NOT_VISIBLE, None, 0, 0, f"Calibration unavailable: {reason}")
+                    )
+            elif command == "cancel":
+                result = posture.cancel_calibration()
+                if result is not None:
+                    self.calibration_finished.emit(result)
 
     def _apply_break_commands(self, wellness: WellnessMonitor) -> None:
         while True:

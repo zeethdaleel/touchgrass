@@ -20,13 +20,26 @@ from PyQt5.QtWidgets import (
 )
 
 import config
-from app.settings import BreakSettings, load_break_settings, save_break_settings
+from app.settings import (
+    BreakSettings,
+    PostureAlertSettings,
+    clear_posture_baseline,
+    load_break_settings,
+    load_posture_alert_settings,
+    load_posture_baseline,
+    save_break_settings,
+    save_posture_alert_settings,
+    save_posture_baseline,
+)
 from camera.camera_worker import CameraWorker, FrameResult, Status
 from graphics.grass_widget import GrassWidget
 from graphics.growth import GrowthSmoother
 from ui.break_controller import BreakController
 from ui.overlay import OverlayWindow, overlay_supported, platform_notes
+from ui.posture_alert_controller import PostureAlertController
+from services.break_manager import BreakState
 from ui.settings_dialog import SettingsDialog
+from ui.posture_panel import PosturePanel
 from ui.wellness_panel import WellnessPanel, reserve_lines
 from wellness.evaluator import growth_from_score
 from wellness.models import WellnessSnapshot
@@ -53,7 +66,9 @@ class MainWindow(QMainWindow):
         self._settings = settings if settings is not None else QSettings()
         self._last_away_break = False
         self._worker: Optional[CameraWorker] = None
+        self._pose_detector_factory = None   # Tests set a fake factory to avoid the real model.
         self._overlay: Optional[OverlayWindow] = None  # Created the first time it is shown.
+        self._overlay_suppressed = False  # True while the posture alert covers the screen.
         self._snapshot: Optional[WellnessSnapshot] = None
         # One eased growth value feeds the preview and the overlay, so they always match.
         self._growth = GrowthSmoother()
@@ -67,6 +82,12 @@ class MainWindow(QMainWindow):
         self._break_controller.state_changed.connect(lambda _state: self._update_break_controls())
         self._break_controller.status_changed.connect(self._break_status.setText)
         self._break_status.setText(self._break_controller.status_text)
+        # Posture alerts: never while a break reminder or break is up, or monitoring is stopped.
+        self._alert_controller = PostureAlertController(
+            load_posture_alert_settings(self._settings), clock=clock, blocked=self._alerts_blocked, parent=self
+        )
+        self._alert_controller.visibility_changed.connect(self._on_alert_visibility)
+        self._break_controller.state_changed.connect(lambda _state: self._alert_controller.tick())
 
         self._set_idle_state(Status.STOPPED, "Monitoring is stopped.")
 
@@ -78,9 +99,18 @@ class MainWindow(QMainWindow):
 
     # --- Layout --------------------------------------------------------------
     def _build_ui(self) -> None:
+        self._posture_panel = PosturePanel()
+        self._posture_panel.calibrate_requested.connect(self._calibrate_posture)
+        self._posture_panel.cancel_requested.connect(self._cancel_posture_calibration)
+        self._posture_panel.clear_requested.connect(self._clear_posture_calibration)
+        self._posture_baseline = load_posture_baseline(self._settings)
+        self._posture_panel.set_baseline(self._posture_baseline)
+
         self._video = QLabel("Camera is off")
         self._video.setAlignment(Qt.AlignCenter)
-        self._video.setMinimumSize(config.CAMERA_WIDTH, config.CAMERA_HEIGHT)
+        # The preview scales the camera image, keeping its shape. A little smaller than the camera's
+        # 640x480 leaves room for the posture panel on a 1080p screen.
+        self._video.setMinimumSize(int(config.CAMERA_WIDTH * 0.85), int(config.CAMERA_HEIGHT * 0.85))
         self._video.setStyleSheet("background: #1e1e1e; color: #dddddd;")
 
         self._status_value = QLabel()
@@ -135,6 +165,7 @@ class MainWindow(QMainWindow):
         monitor_column.addLayout(buttons)
         monitor_column.addWidget(self._break_status)
         monitor_column.addLayout(break_buttons)
+        monitor_column.addWidget(self._posture_panel)
         monitor_column.addWidget(privacy)
 
         layout = QHBoxLayout()
@@ -148,7 +179,6 @@ class MainWindow(QMainWindow):
     def _build_wellness_column(self) -> QVBoxLayout:
         """Wellness panel, grass scene, grass settings, overlay switch and the demo-mode group."""
         self._wellness_panel = WellnessPanel()
-
         self._grass = GrassWidget()
         self._grass.setMinimumSize(420, 170)
 
@@ -323,15 +353,39 @@ class MainWindow(QMainWindow):
         self._toggle_button.setEnabled(not blocked)
         self._toggle_button.setToolTip("Monitoring can restart when the break ends." if blocked else "")
 
+    def _alerts_blocked(self) -> bool:
+        return self._break_controller.state in (BreakState.REMINDER, BreakState.BREAK)
+
+    def _on_alert_visibility(self, visible: bool) -> None:
+        """The grass overlay is hidden while the posture alert shows, and restored afterwards."""
+        self._overlay_suppressed = visible
+        self._apply_overlay_visibility()
+
+    def _apply_overlay_visibility(self) -> None:
+        if self._overlay is None:
+            return
+        if self._overlay_checkbox.isChecked() and not self._overlay_suppressed:
+            self._overlay.show_overlay()
+            QTimer.singleShot(200, self._break_controller.dialog.raise_if_visible)
+        else:
+            self._overlay.hide_overlay()
+
+    def apply_posture_alert_settings(self, values: PostureAlertSettings) -> None:
+        save_posture_alert_settings(self._settings, values)
+        self._alert_controller.apply_settings(values)
+
     def apply_break_settings(self, values: BreakSettings) -> None:
         """Save new break settings and apply them at once."""
         save_break_settings(self._settings, values)
         self._break_controller.apply_settings(values)
 
     def _open_settings(self) -> None:
-        dialog = SettingsDialog(self._break_controller.settings, demo=self.demo_mode, parent=self)
+        dialog = SettingsDialog(
+            self._break_controller.settings, demo=self.demo_mode, parent=self, alerts=self._alert_controller.settings
+        )
         if dialog.exec_() == QDialog.Accepted:
             self.apply_break_settings(dialog.settings())
+            self.apply_posture_alert_settings(dialog.alert_settings())
 
     # --- Desktop overlay -----------------------------------------------------
     def _ensure_overlay(self) -> OverlayWindow:
@@ -352,7 +406,9 @@ class MainWindow(QMainWindow):
         if checked and not overlay_supported():
             self._overlay_checkbox.setChecked(False)
             return
-        if checked:
+        if checked and self._overlay_suppressed:
+            self._ensure_overlay()  # Shown again when the posture alert closes.
+        elif checked:
             self._ensure_overlay().show_overlay()
             # A newly shown overlay is the newest always-on-top window: keep the reminder above it.
             QTimer.singleShot(200, self._break_controller.dialog.raise_if_visible)
@@ -379,13 +435,21 @@ class MainWindow(QMainWindow):
         self._worker.frame_ready.connect(self._on_frame)
         self._worker.status_changed.connect(self._on_status)
         self._worker.wellness_changed.connect(self._on_wellness)
+        self._worker.posture_changed.connect(self._posture_panel.show_status)
+        self._worker.posture_changed.connect(self._alert_controller.on_posture)
+        self._worker.calibration_finished.connect(self._on_calibration_finished)
+        self._worker.pose_detector_factory = self._pose_detector_factory
         self._worker.finished.connect(self._on_worker_finished)
         self._ear_value.setText(_UNAVAILABLE)
         self._blink_value.setText("0")
         self._toggle_button.setText("Stop monitoring")
         self._refresh_wellness_panel("Starting. The first reading follows shortly.")
         self._worker.start()
+        if self._posture_baseline is not None:
+            self._worker.set_posture_baseline(self._posture_baseline)
         self._break_controller.start_session()
+        self._posture_panel.set_monitoring(True)
+        self._alert_controller.set_monitoring(True)
         self._update_break_controls()
 
     def stop_monitoring(self) -> None:
@@ -428,6 +492,31 @@ class MainWindow(QMainWindow):
         if status in (Status.NO_FACE, Status.ERROR):
             self._ear_value.setText(_UNAVAILABLE)
 
+    # --- Posture -------------------------------------------------------------
+    def _calibrate_posture(self) -> None:
+        if self._is_monitoring:
+            self._posture_panel.begin_calibration()
+            self._worker.request_posture_calibration()
+
+    def _cancel_posture_calibration(self) -> None:
+        if self._is_monitoring:
+            self._worker.cancel_posture_calibration()
+
+    def _clear_posture_calibration(self) -> None:
+        self._posture_baseline = None
+        clear_posture_baseline(self._settings)
+        if self._is_monitoring:
+            self._worker.set_posture_baseline(None)
+        self._posture_panel.set_baseline(None)
+
+    @pyqtSlot(object)
+    def _on_calibration_finished(self, result) -> None:
+        # The worker set its own tracker baseline already; here we persist it and update the panel.
+        if result.ok:
+            self._posture_baseline = result.baseline
+            save_posture_baseline(self._settings, result.baseline)
+        self._posture_panel.show_result(result)
+
     def _on_worker_finished(self) -> None:
         worker = self._worker
         if worker is None:
@@ -436,6 +525,7 @@ class MainWindow(QMainWindow):
         last_status = self._status_value.text()
         last_detail = self._detail.text()
         self._worker = None
+        self._alert_controller.set_monitoring(False)
         worker.deleteLater()
         # Cancel a waiting reminder and discard the work timer. A running break keeps counting.
         self._break_controller.stop_session()
@@ -461,11 +551,16 @@ class MainWindow(QMainWindow):
         )
         self._update_growth_target()
         self._update_break_controls()
+        if hasattr(self, "_posture_panel"):
+            self._posture_panel.set_monitoring(False)
 
     # --- Shutdown ------------------------------------------------------------
     def shutdown(self) -> None:
         """Release the camera and close the overlay. Safe to call more than once."""
+        self._posture_panel.set_monitoring(False)
         self.stop_monitoring()
+        if hasattr(self, "_alert_controller"):
+            self._alert_controller.shutdown()
         if hasattr(self, "_break_controller"):
             self._break_controller.shutdown()
         if hasattr(self, "_growth_timer"):

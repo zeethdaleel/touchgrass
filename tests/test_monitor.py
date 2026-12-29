@@ -41,7 +41,9 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(snap.blink_state, "warming_up")
         sim.run(10, bpm=15)
         snap = monitor.snapshot()
-        blink, session = snap.indicators
+        blink, session, posture = snap.indicators
+        self.assertIsNone(posture.score)                     # Not calibrated: not counted.
+        self.assertEqual(posture.weight, 0.0)
         self.assertIsNone(blink.score)
         self.assertIn("Calibrating", blink.status)
         self.assertIsNotNone(session.score)
