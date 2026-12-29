@@ -4,10 +4,19 @@ All tunable thresholds and timing constants live here (NFR-022). Values are
 heuristic starting points, not clinically validated.
 """
 
+import sys
 from pathlib import Path
 
 # --- Paths -----------------------------------------------------------------
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+def _resource_root() -> Path:
+    """The folder holding ``models/``: the project folder, or the bundle's data folder when packaged with
+    PyInstaller (the code is then inside the executable and ``sys._MEIPASS`` is the data root)."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_ROOT = _resource_root()
 FACE_LANDMARKER_MODEL_PATH = PROJECT_ROOT / "models" / "face_landmarker.task"
 FACE_LANDMARKER_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"

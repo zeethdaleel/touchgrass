@@ -90,6 +90,8 @@ class OverlayWindow(GrassWidget):
         self._refit()
         if not self.isVisible():
             self.show()
+        from system import services
+        services().prepare_overlay_window(self)
 
     def hide_overlay(self) -> None:
         self.hide()

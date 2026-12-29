@@ -75,8 +75,16 @@ class PostureFigures(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
+        self._bad, self._good = _AMBER, _GREEN
+        self._chair = QColor("#9fb597")
+        self._face_fill = QColor("#ffffff")
+        self._caption_text = None
         self.setMinimumHeight(230)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_colours(self, bad: str, good: str, chair: str, face: str) -> None:
+        self._bad, self._good, self._chair, self._face_fill = QColor(bad), QColor(good), QColor(chair), QColor(face)
+        self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
@@ -105,7 +113,7 @@ class PostureFigures(QWidget):
         }
 
     def _panel(self, painter: QPainter, rect: QRectF, slouched: bool, caption: str) -> None:
-        colour = _AMBER if slouched else _GREEN
+        colour = self._bad if slouched else self._good
         caption_h = 26.0
         scale = min(rect.width(), rect.height() - caption_h) / 100.0
         origin = QPointF(rect.x() + (rect.width() - 100 * scale) / 2.0, rect.y())
@@ -114,7 +122,7 @@ class PostureFigures(QWidget):
             return QPointF(origin.x() + p.x() * scale, origin.y() + p.y() * scale)
 
         pts = self.figure_points(slouched)
-        thin = QPen(QColor("#9fb597"), max(2.0, 2.2 * scale), Qt.SolidLine, Qt.RoundCap)
+        thin = QPen(self._chair, max(2.0, 2.2 * scale), Qt.SolidLine, Qt.RoundCap)
         painter.setPen(thin)  # Chair and desk.
         painter.drawLine(at(QPointF(24, 72)), at(QPointF(54, 72)))
         painter.drawLine(at(QPointF(24, 72)), at(QPointF(24, 44)))
@@ -130,7 +138,7 @@ class PostureFigures(QWidget):
         painter.drawLine(at(pts["hip"]), at(pts["knee"]))
         painter.drawLine(at(pts["knee"]), at(pts["foot"]))
         painter.drawLine(at(pts["shoulder"]), at(pts["head"]))  # Neck (the head is drawn over its end).
-        painter.setBrush(QColor("#ffffff"))
+        painter.setBrush(self._face_fill)
         radius = 9.5 * scale
         centre = at(pts["head"])
         painter.drawEllipse(centre, radius, radius)
@@ -199,12 +207,29 @@ class AlertCard(QWidget):
         layout.addWidget(self.body_label)
         layout.addLayout(buttons)
 
+    def set_palette_tokens(self, t) -> None:
+        """Use the glass theme's colours (dark or light). Without it the original light-green card is used."""
+        from ui.glass.theme import css, qcolor
+        self._tokens = (qcolor(t.glass), qcolor(t.edge))
+        self.setStyleSheet(f"""
+QLabel {{ background: transparent; color: {t.ink}; }}
+QLabel#title {{ font-size: 22pt; font-weight: 600; color: {t.ink}; }}
+QLabel#body {{ font-size: 12pt; color: {t.muted}; }}
+QLabel#brand {{ font-size: 8pt; color: {t.muted}; }}
+QPushButton {{ padding: 9px 20px; border: 1px solid {css(t.edge)}; background: {css(t.tint)}; border-radius: 11px; color: {t.ink}; }}
+QPushButton:hover {{ background: {css(t.hover)}; }}
+QPushButton#primary {{ background: {t.primary}; color: {t.primary_ink}; font-weight: 600; border: none; }}
+QPushButton#primary:hover {{ background: {t.primary_hover}; }}""")
+        self.figures.set_colours(t.caution, t.positive, t.muted, t.panel)
+        self.update()
+
     def paintEvent(self, _event) -> None:
+        fill, edge = getattr(self, "_tokens", (QColor("#f6faf4"), QColor("#4c9a3c")))
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QPen(QColor("#4c9a3c"), 2))
-        painter.setBrush(QColor("#f6faf4"))
-        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        painter.setPen(QPen(edge, 2 if not hasattr(self, "_tokens") else 1))
+        painter.setBrush(fill)
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14 if not hasattr(self, "_tokens") else 22, 14 if not hasattr(self, "_tokens") else 22)
         painter.end()
 
     def set_snooze_text(self, minutes: float) -> None:
@@ -270,6 +295,10 @@ class PostureAlertWindow(QObject):
             area = screen.availableGeometry()
             self.card.move(area.center().x() - self.card.width() // 2, area.center().y() - self.card.height() // 2)
         self.card.show()
+        from system import services
+        for layer in self._layers:
+            services().prepare_reminder_window(layer)
+        services().prepare_reminder_window(self.card)
         self._raise_all()
         # A window mapped while another has focus is placed just above that window, which can be below
         # the always-on-top grass overlay. Raising again once mapped puts the alert on top, with no focus change.

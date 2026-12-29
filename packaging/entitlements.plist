@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Lets the hardened-runtime app use the camera (with NSCameraUsageDescription in Info.plist). -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <!-- The bundled Python libraries are signed by their original authors or ad hoc, not by our identity. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- numpy, OpenCV and MediaPipe generate or map executable memory at run time. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

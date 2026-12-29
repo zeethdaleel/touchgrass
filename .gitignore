@@ -2,3 +2,8 @@
 __pycache__/
 *.pyc
 models/
+build/
+dist/
+*.dmg
+*.icns
+packaging/icon.iconset/

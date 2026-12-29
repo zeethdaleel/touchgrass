@@ -26,10 +26,42 @@ def _missing_modules() -> List[str]:
     return missing
 
 
-def run(show_overlay: bool = False) -> int:
+def create_window(ui: str):
+    """The main window for ``ui``: "glass" (default) or "classic"."""
+    if ui == "classic":
+        from ui.main_window import MainWindow
+        return MainWindow()
+    from ui.glass.window import GlassWindow
+    return GlassWindow()
+
+
+def _first_launch(window) -> None:
+    """Show the welcome and camera-permission screen once. Closing it with Not now also counts as seen."""
+    from PyQt5.QtCore import QTimer
+    from ui.glass.onboarding import OnboardingDialog
+    if str(window._settings.value("onboarding/done", "false")).lower() == "true":
+        return
+
+    def show() -> None:
+        dialog = OnboardingDialog(window)
+        accepted = dialog.exec_() == OnboardingDialog.Accepted
+        window._settings.setValue("onboarding/done", True)
+        if accepted:
+            window.start_monitoring()
+
+    QTimer.singleShot(300, show)
+
+
+def default_ui() -> str:
+    """The Liquid Glass interface on macOS, the classic window everywhere else."""
+    return "glass" if sys.platform == "darwin" else "classic"
+
+
+def run(show_overlay: bool = False, ui: str = "glass") -> int:
     """Start TouchGrass. Returns a process exit code.
 
-    ``show_overlay`` shows the desktop grass overlay at start-up.
+    ``show_overlay`` shows the desktop grass overlay at start-up. ``ui`` is "glass" (the Liquid Glass
+    interface) or "classic" (the original window).
     """
     try:
         from PyQt5.QtCore import QTimer
@@ -63,11 +95,12 @@ def run(show_overlay: bool = False) -> int:
         QMessageBox.critical(None, "TouchGrass", message)
         return 1
 
-    from ui.main_window import MainWindow
     from ui.overlay import overlay_supported, platform_notes
-
-    window = MainWindow()
+    window = create_window(ui)
     window.show()
+    if ui != "classic":
+        window.install_menu_bar()
+        _first_launch(window)
     if show_overlay or config.OVERLAY_SHOW_AT_START:
         if overlay_supported():
             window.set_overlay_visible(True)

@@ -123,11 +123,17 @@ class CameraWorker(QThread):
             capture = cv2.VideoCapture(index)
         if not capture.isOpened():
             capture.release()
-            raise CameraError(
-                f"Could not open camera {index}. Check that a webcam is connected, "
-                "that no other application is using it, and that you have permission "
-                "to access /dev/video*."
-            )
+            if sys.platform == "darwin":
+                hint = (
+                    "Check that a camera is connected, that no other app is using it, and that TouchGrass "
+                    "is allowed in System Settings > Privacy & Security > Camera."
+                )
+            else:
+                hint = (
+                    "Check that a webcam is connected, that no other application is using it, "
+                    "and that you have permission to access /dev/video*."
+                )
+            raise CameraError(f"Could not open camera {index}. {hint}")
 
         capture.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
         capture.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)

@@ -15,6 +15,7 @@ Implemented:
 - **M5:** break reminders and break management: a reminder window, a countdown, and a completed break that reduces the session penalty (see "Break reminders").
 
 - **Posture:** approximate head and shoulder alignment against a personal calibration, as a third wellness indicator (see "Posture monitoring").
+- **Liquid Glass interface:** the screens from the Figma design (Overview, Wellness, Posture, Breaks, Settings, active break, onboarding, menu bar, reminders), working on real data (see "Liquid Glass interface"). It is the default on macOS. Linux keeps the classic window as its default, and `--ui glass` / `--ui classic` choose either anywhere.
 - **Posture correction alerts:** a full-screen reminder with a stick-figure picture when poor posture lasts a few seconds, closing by itself once you sit upright again (see "Posture correction alerts").
 
 Not implemented yet: relative screen-distance estimation (see "Screen distance"), Qur'an Reflection Mode, session history. The break settings, the posture alert settings and the posture calibration are saved locally.
@@ -176,6 +177,74 @@ Tested on Zorin OS (GNOME Shell 46, Wayland session, Qt through XWayland) with r
 
 A window manager places a window that does not take focus just above the focused window, which can put it below the always-on-top grass overlay. The reminder therefore raises itself again shortly after it appears, and when the overlay is shown.
 
+## Liquid Glass interface
+The Liquid Glass window follows the Figma export (`code.zip`, a React prototype with sample data): dark translucent charcoal surfaces, a sidebar, floating cards, a score ring, green accents, and a light appearance. It is built with Qt widgets on the same logic as before, so nothing was rewritten. A web view would have needed a second runtime and a bridge to the camera and wellness code.
+
+| Screen | What it shows (all real data) |
+|---|---|
+| Overview | Score ring, live grass, session time, blink rate, posture, time to the next break, blink chart, break rhythm, and a banner for inactive, no-face, camera-unavailable and permission-denied states |
+| Wellness | Blink rate, session, score, blink trend over 30 minutes, the score breakdown by indicator, EAR and blink count |
+| Posture | Status, deviation, calibration (Calibrate, Cancel, Clear), the camera preview, a comparison drawing |
+| Breaks | Next break timer, Start Break, interval, duration and snooze, and the breaks taken since the app started |
+| Break (active) | Countdown, progress and End Break Early replace the page while a break runs |
+| Settings | Monitoring, break reminders, posture alerts, appearance (dark or light), grass on the desktop, grass density and height, demo mode, privacy, clear calibration and history |
+| First launch | Welcome, privacy promise and the camera-permission step (once) |
+| Menu bar | A status icon with a popover (score, session, blink rate, next break, pause or resume, open) |
+| Reminders | The break reminder and the posture alert use the same glass style and theme |
+
+Not carried over from the prototype because TouchGrass has no data or feature behind them: the camera chooser, session history across runs, a "confidence" value, and the desktop preview. Breaks taken are listed only until the app closes. Sizes below 940 px fold the sidebar away (the toolbar button brings it back). The appearance choice is saved.
+
+Platform code is isolated in `src/system/`. Linux uses `GenericServices` (unchanged behaviour). macOS uses `MacServices`, which needs the optional PyObjC packages.
+
+### macOS status
+**Written but not run on a Mac.** The macOS code was only exercised without PyObjC (it falls back safely) and through fake objects. Needs a real Mac: camera permission prompt and the denied state, `NSVisualEffectView` vibrancy and the transparent title bar, overlay window level, click-through and Spaces, the menu bar icon and popover, reminder focus behaviour, and packaging. The Linux window is a plain translucent tint: it has no real blur, and TouchGrass does not claim Apple's Liquid Glass material. A packaged macOS app also needs `NSCameraUsageDescription` in its Info.plist, which is not created here.
+
+## macOS app and DMG (Apple Silicon)
+macOS builds are made only by GitHub Actions on a macOS runner (`.github/workflows/macos-dmg.yml`). Nothing is cross-built on Linux. The result is `TouchGrass-<version>-macos-arm64.dmg`: a self-contained app that needs no Python, pip, Homebrew, terminal or download on the user's Mac. The camera models are inside it, and it works offline.
+
+**Apple Silicon only.** MediaPipe 1.x, which this app uses, publishes macOS wheels for Apple Silicon only, and the last Intel-capable MediaPipe (0.10.21) needs `numpy<2` and `protobuf<5`, a different stack from the one the app is tested on. An Intel build is not made. The app needs **macOS 13 or newer** (set by OpenCV 4.13; OpenCV 5.1 would need macOS 15).
+
+### Get the DMG
+1. Open the repository's **Actions** tab, then the workflow **macOS DMG (Apple Silicon)**.
+2. Pick a run (or press **Run workflow** to make a new one) and open it.
+3. Under **Artifacts** download `TouchGrass-macos-arm64`, and unzip it. It holds the DMG, its `.sha256` and `BUILD-INFO.txt`, which says whether this build is signed and notarised.
+4. On the Mac, optionally check it: `shasum -a 256 -c TouchGrass-*.dmg.sha256`.
+5. Open the DMG and drag **TouchGrass** into **Applications**.
+
+Pushing a tag such as `v0.6.0` also attaches the DMG to a GitHub release.
+
+### Opening an unsigned build
+Without Apple Developer secrets the app is signed ad hoc, which macOS does not trust. The first time, open it from Finder with **right-click, Open, Open**. If macOS still refuses, go to **System Settings, Privacy & Security** and press **Open Anyway** next to TouchGrass. A downloaded file may also need the quarantine flag removed: `xattr -dr com.apple.quarantine /Applications/TouchGrass.app`. TouchGrass asks for camera access the first time monitoring starts (**System Settings, Privacy & Security, Camera** to change it later).
+
+### Developer ID signing and notarisation
+Add these under **Settings, Secrets and variables, Actions**. Without them the build still runs and says "AD HOC" in `BUILD-INFO.txt`. Nothing is ever printed, and no credentials are stored in the repository.
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERTIFICATE` | "Developer ID Application" certificate exported as `.p12`, then `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | the password you set when exporting the `.p12` |
+| `MACOS_SIGN_IDENTITY` | optional, e.g. `Developer ID Application: Your Name (TEAMID)`. Found automatically when empty |
+| `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID` | App Store Connect API key for notarisation: the text of the `.p8` file, its key ID, and the issuer ID |
+| `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | alternative to the API key |
+
+With a certificate and one set of notarisation credentials, the app is signed with the hardened runtime and the camera entitlement, notarised, stapled, put in the DMG, and the DMG is signed, notarised and stapled too.
+
+### What the pipeline does
+1. Installs the exact versions in `packaging/requirements-macos.txt` (Python 3.12, all wheels, nothing compiled) and downloads the two MediaPipe models.
+2. `packaging/verify_environment.py`: pins match, exactly one OpenCV distribution, models match `packaging/models.sha256`.
+3. Runs the whole test suite on macOS (headless).
+4. PyInstaller (`packaging/touchgrass.spec`) builds `TouchGrass.app` with the Python runtime, PyQt5/Qt, OpenCV, NumPy, MediaPipe (including its native `libmediapipe` engine, which is loaded with ctypes), the models and `Info.plist` (`NSCameraUsageDescription`, bundle id, version, minimum macOS 13).
+5. `packaging/verify_bundle.py`: Info.plist keys, both models present with the right checksums, the engine, OpenCV, Qt cocoa plugin and Python runtime present, **every Mach-O file contains arm64**, no library loads from outside the bundle, and the bundled app passes its own `--self-check` (loads both models and runs both detectors on a frame, without a camera).
+6. `packaging/sign_app.sh` signs inside-out (ad hoc, or Developer ID with hardened runtime), `packaging/notarize.sh` notarises, `packaging/build_dmg.sh` makes the DMG.
+7. `packaging/verify_dmg.sh` mounts the finished DMG and verifies the app inside it again, including the signature and the camera entitlement. Then the DMG, its checksum and `BUILD-INFO.txt` are uploaded.
+
+To check an installation yourself: `/Applications/TouchGrass.app/Contents/MacOS/TouchGrass --self-check`.
+
+### What is and is not validated
+Verified here on Linux: the packaging rules (a PyInstaller build of the same spec starts, finds its models and `libmediapipe`, and passes `--self-check`), the verification scripts (unit tests with synthetic Mach-O files), and the app's test suite on the exact pinned dependency stack. Verified only by the macOS runner, when it runs: that the build works on macOS and passes its checks and unit tests. **Not validated on a real Mac:** launching with a window, the camera permission prompt, camera capture, vibrancy, the menu bar item, the overlay, Gatekeeper behaviour, and macOS 26 rendering with Qt 5.15. Treat the first DMG as a build to try, not a release.
+
+Build locally on a Mac only if needed: `python -m pip install -r packaging/requirements-macos.txt && python scripts/download_model.py && python -m PyInstaller packaging/touchgrass.spec --noconfirm`.
+
 ## Procedural grass
 
 Grass is drawn at runtime with `QPainter` and `QPainterPath`; no image is used. Each blade is a tapered shape made of two cubic Bézier curves, with its own height, width, lean, S-bend, colour, sway phase and sway speed. Blades are generated once from a fixed seed (`GRASS_SEED`), so the layout is the same on every run.
@@ -264,11 +333,14 @@ uv pip install --python .venv/bin/python -r requirements.txt
 MediaPipe pulls in `opencv-contrib-python` as a dependency. Having it alongside `opencv-python` is harmless for this project.
 
 ## Run
-
 ```bash
-python src/main.py             # main window
-python src/main.py --overlay   # also show the desktop grass overlay
+python src/main.py              # Liquid Glass on macOS, the classic window on Linux
+python src/main.py --ui glass   # the Liquid Glass interface on any system
+python src/main.py --ui classic # the original window
+python src/main.py --self-check # check the installation, no camera needed
+python src/main.py --overlay    # also show the grass overlay at start-up
 ```
+
 
 Click **Start monitoring**. Calibration takes about 35 seconds before a blink rate appears. Close the window or click **Stop monitoring** to release the camera.
 
@@ -281,6 +353,7 @@ python -m unittest discover -s tests
 QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_main_window*.py"   # with real fonts, on a desktop
 QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_posture_ui.py"
 QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_posture_alerts.py"
+QT_QPA_PLATFORM=xcb python -m unittest discover -s tests -p "test_glass.py"
 ```
 For posture alerts the tests use virtual time: small and large deviations, sustained triggering, brief movements and flicker around the threshold, the hysteresis band, auto-dismiss, Dismiss and Snooze (including the buttons), cooldown, no repeat while the same deviation continues, a single alert window, missing landmarks, low-confidence and stale readings (camera loss), disabling, saved settings and the Settings window, and, through the main window, break reminder and countdown interaction, hiding and restoring the grass overlay, camera disconnection, stop and shutdown, and that the score and the saved calibration are not touched.
 
@@ -327,7 +400,9 @@ src/
     break_dialog.py        the reminder / countdown / completion window
     break_controller.py    connects the break logic, the window and a timer
     settings_dialog.py     break settings window
-    posture_panel.py       posture status, calibration controls and deviation
+    posture_panel.py       posture status, calibration controls and deviation (classic window)
+    glass/                 the Liquid Glass interface: theme, widgets, pages, window, menu bar, onboarding
+  system/                  platform services: generic (Linux) and macOS (optional PyObjC)
     posture_alert_window.py   dim layers, the alert card and the stick figures
     posture_alert_controller.py  connects the alert logic, the window and a timer
     overlay.py             transparent click-through desktop overlay

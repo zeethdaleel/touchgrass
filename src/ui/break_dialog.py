@@ -240,6 +240,8 @@ class BreakDialog(QWidget):
             self.move(area.right() - self.width() - margin + 1, area.top() + margin)
         if not self.isVisible():
             self.show()
+        from system import services
+        services().prepare_reminder_window(self)
         self.raise_()
         # The window manager places a window that is mapped while another has focus just above that
         # window, which can be below other always-on-top windows (the grass overlay). Raising again

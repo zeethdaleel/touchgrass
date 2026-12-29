@@ -1,0 +1,222 @@
+name: macOS DMG (Apple Silicon)
+
+# Builds TouchGrass.app on a macOS hosted runner, packages it into a .dmg and uploads it as an artifact.
+# Nothing is cross-built: macOS binaries are only produced on macOS.
+#
+# Signing and notarisation switch on when these repository secrets exist (see docs in README.md):
+#   MACOS_CERTIFICATE            base64 of the "Developer ID Application" certificate (.p12)
+#   MACOS_CERTIFICATE_PASSWORD   password of the .p12
+#   MACOS_SIGN_IDENTITY          optional, e.g. "Developer ID Application: Name (TEAMID)"; found automatically if empty
+#   APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER_ID     notarisation with an App Store Connect API key
+#   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID     ...or with an Apple ID
+# Without them the DMG is still built, signed ad hoc, and labelled as such in BUILD-INFO.txt.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "macos-*"]
+    tags: ["v*"]
+    paths:
+      - "src/**"
+      - "packaging/**"
+      - "scripts/download_model.py"
+      - ".github/workflows/macos-dmg.yml"
+      - "tests/**"
+  pull_request:
+    paths:
+      - "src/**"
+      - "packaging/**"
+      - ".github/workflows/macos-dmg.yml"
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build DMG (arm64)
+    runs-on: macos-15            # Apple Silicon (M-series). The Intel runner is intentionally not used.
+    timeout-minutes: 60
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-macos.txt
+
+      - name: Show the machine
+        run: |
+          uname -m
+          sw_vers
+          python --version
+          python -c "import platform; print(platform.machine())"
+
+      - name: Install the pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r packaging/requirements-macos.txt
+          python -m pip list
+
+      - name: Download the MediaPipe models
+        run: python scripts/download_model.py
+
+      - name: Verify the build environment
+        run: python packaging/verify_environment.py
+
+      - name: Run the test suite on macOS
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests
+
+      - name: Read the version
+        id: meta
+        run: |
+          VERSION="$(PYTHONPATH=src python -c 'from version import __version__; print(__version__)')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "dmg=TouchGrass-$VERSION-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Render the app icon
+        run: python packaging/make_icon.py build/TouchGrass.icns
+
+      - name: Build TouchGrass.app
+        env:
+          TOUCHGRASS_ICON: build/TouchGrass.icns
+        run: python -m PyInstaller packaging/touchgrass.spec --noconfirm --clean
+
+      - name: Check the unsigned bundle
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python packaging/verify_bundle.py dist/TouchGrass.app
+
+      - name: Import the Developer ID certificate
+        id: cert
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          if [ -z "$MACOS_SIGN_IDENTITY" ]; then
+            MACOS_SIGN_IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)"
+          fi
+          test -n "$MACOS_SIGN_IDENTITY" || { echo "No Developer ID Application identity found in the certificate"; exit 1; }
+          echo "MACOS_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+          echo "keychain=$KEYCHAIN" >> "$GITHUB_OUTPUT"
+
+      - name: Sign the app
+        run: packaging/sign_app.sh dist/TouchGrass.app
+
+      - name: Decide whether to notarise
+        id: notary
+        run: |
+          if [ -n "$MACOS_CERTIFICATE" ] && { [ -n "$APPLE_API_KEY" ] || [ -n "$APPLE_ID" ]; }; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Notarisation skipped: Developer ID certificate or Apple credentials are not configured. The DMG is signed ad hoc and macOS will warn about it."
+          fi
+
+      - name: Notarise the app
+        if: steps.notary.outputs.enabled == 'true'
+        run: packaging/notarize.sh dist/TouchGrass.app
+
+      - name: Check the signed bundle
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python packaging/verify_bundle.py dist/TouchGrass.app --require-signature --require-camera-entitlement
+
+      - name: Build the DMG
+        run: packaging/build_dmg.sh dist/TouchGrass.app "dist/${{ steps.meta.outputs.dmg }}"
+
+      - name: Sign the DMG
+        if: env.MACOS_CERTIFICATE != ''
+        run: codesign --force --sign "$MACOS_SIGN_IDENTITY" --timestamp "dist/${{ steps.meta.outputs.dmg }}"
+
+      - name: Notarise the DMG
+        if: steps.notary.outputs.enabled == 'true'
+        run: packaging/notarize.sh "dist/${{ steps.meta.outputs.dmg }}"
+
+      - name: Verify the DMG as a user would receive it
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: packaging/verify_dmg.sh "dist/${{ steps.meta.outputs.dmg }}" --require-signature --require-camera-entitlement
+
+      - name: Gatekeeper assessment (informational)
+        continue-on-error: true
+        run: |
+          spctl --assess --type open --context context:primary-signature --verbose=4 "dist/${{ steps.meta.outputs.dmg }}" || true
+          spctl --assess --type execute --verbose=4 dist/TouchGrass.app || true
+
+      - name: Write checksums and build information
+        run: |
+          cd dist
+          shasum -a 256 "${{ steps.meta.outputs.dmg }}" > "${{ steps.meta.outputs.dmg }}.sha256"
+          {
+            echo "TouchGrass ${{ steps.meta.outputs.version }} for macOS (Apple Silicon, arm64)"
+            echo "Commit:       $GITHUB_SHA"
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Built on:     $(sw_vers -productName) $(sw_vers -productVersion), $(uname -m), Python $(python --version | cut -d' ' -f2)"
+            if [ -n "$MACOS_CERTIFICATE" ]; then echo "Signing:      Developer ID ($MACOS_SIGN_IDENTITY)"; else echo "Signing:      AD HOC. Not trusted by Gatekeeper; see the README for how to open it."; fi
+            if [ "${{ steps.notary.outputs.enabled }}" = "true" ]; then echo "Notarised:    yes, ticket stapled"; else echo "Notarised:    NO"; fi
+            echo "Tested on:    CI only (headless self-check and unit tests). Not run on a physical Mac, no camera."
+          } > BUILD-INFO.txt
+          cat BUILD-INFO.txt
+
+      - name: Upload the DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: TouchGrass-macos-arm64
+          path: |
+            dist/${{ steps.meta.outputs.dmg }}
+            dist/${{ steps.meta.outputs.dmg }}.sha256
+            dist/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          if [ -n "${{ steps.cert.outputs.keychain }}" ]; then security delete-keychain "${{ steps.cert.outputs.keychain }}" || true; fi
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+  release:
+    name: Attach the DMG to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: TouchGrass-macos-arm64
+          path: release
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "TouchGrass ${GITHUB_REF_NAME#v}" --notes-file release/BUILD-INFO.txt
+          gh release upload "$GITHUB_REF_NAME" release/*.dmg release/*.sha256 release/BUILD-INFO.txt --repo "$GITHUB_REPOSITORY" --clobber
