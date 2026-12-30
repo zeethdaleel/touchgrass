@@ -17,6 +17,11 @@ def qcolor(token: str) -> QColor:
     return QColor(r, g, b, a)
 
 
+def solid(token: str) -> str:
+    """The colour without its transparency, for surfaces that must be opaque (dialogs)."""
+    return "#" + token.lstrip("#")[:6]
+
+
 def css(token: str) -> str:
     c = qcolor(token)
     return f"rgba({c.red()},{c.green()},{c.blue()},{c.alpha()})"
@@ -92,6 +97,7 @@ def stylesheet(t: Theme) -> str:
     """Qt style sheet for the window. Cards, rings and charts paint themselves from the same tokens."""
     return f"""
 QWidget {{ color: {t.ink}; font-size: 13px; }}
+QDialog, QMessageBox {{ background-color: {solid(t.panel)}; }}
 QLabel {{ background: transparent; }}
 QLabel[muted="true"] {{ color: {t.muted}; }}
 QLabel[kicker="true"] {{ color: {t.muted}; font-size: 11px; font-weight: 600; letter-spacing: 1px; }}

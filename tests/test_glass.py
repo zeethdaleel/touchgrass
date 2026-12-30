@@ -52,9 +52,9 @@ class FakeServices(GenericServices):
 
 
 class StartupTests(unittest.TestCase):
-    def test_default_ui_is_glass_on_macos_and_classic_elsewhere(self):
+    def test_default_ui_is_glass_on_every_system(self):
         from app import application
-        for platform_name, expected in (("darwin", "glass"), ("linux", "classic"), ("win32", "classic")):
+        for platform_name, expected in (("darwin", "glass"), ("linux", "glass"), ("win32", "glass")):
             with mock.patch("sys.platform", platform_name):
                 self.assertEqual(application.default_ui(), expected, platform_name)
 
@@ -502,6 +502,21 @@ class MenuBarAndOnboardingTests(GlassCase):
                 quit_.assert_called_once()
             self.w.close()                                   # Quitting really closes.
             self.assertFalse(worker.running)
+
+    def test_dialogs_use_the_theme_background_so_text_stays_readable(self):
+        """Regression: the Welcome screen drew near-white text on the light system dialog background."""
+        from PyQt5.QtWidgets import QMessageBox
+        def lightness(widget):
+            widget.show(); _app.processEvents()
+            colour = widget.grab().toImage().pixelColor(3, 3)
+            widget.close()
+            return colour.lightness()
+        for name, dark in (("dark", True), ("light", False)):
+            theme.set_theme(name)
+            for dialog in (OnboardingDialog(self.w),
+                           QMessageBox(QMessageBox.Question, "t", "x", QMessageBox.Ok, self.w)):
+                value = lightness(dialog)
+                self.assertTrue(value < 90 if dark else value > 170, (name, type(dialog).__name__, value))
 
     def test_onboarding_for_each_permission_state(self):
         for state, allow, start in ((CameraPermission.GRANTED, False, True), (CameraPermission.NOT_DETERMINED, True, False),

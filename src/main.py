@@ -9,8 +9,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="TouchGrass")
     parser.add_argument("--overlay", action="store_true", help="show the desktop grass overlay at start-up")
     parser.add_argument("--ui", choices=("glass", "classic"), default=None,
-                        help="glass: the Liquid Glass interface (default on macOS). "
-                             "classic: the original window (default elsewhere)")
+                        help="glass: the Liquid Glass interface (default). "
+                             "classic: the original window, a developer fallback")
     parser.add_argument("--self-check", action="store_true",
                         help="check the installation (resources, libraries, models) without a camera, then exit")
     # Qt options (for example -platform xcb) are left in sys.argv for QApplication.

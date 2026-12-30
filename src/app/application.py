@@ -53,8 +53,9 @@ def _first_launch(window) -> None:
 
 
 def default_ui() -> str:
-    """The Liquid Glass interface on macOS, the classic window everywhere else."""
-    return "glass" if sys.platform == "darwin" else "classic"
+    """The Liquid Glass interface on every system. ``--ui classic`` still opens the original window,
+    which the glass window is built on, as a fallback for developers."""
+    return "glass"
 
 
 def run(show_overlay: bool = False, ui: str = "glass") -> int:

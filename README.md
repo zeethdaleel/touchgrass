@@ -31,11 +31,12 @@ Or in a terminal: `chmod +x TouchGrass-*.AppImage && ./TouchGrass-*.AppImage`
 
 ## Using TouchGrass
 
-1. Click **Start monitoring** and sit in view of the camera.
-2. Optional: click **Calibrate Posture** while sitting comfortably upright, so TouchGrass knows what good posture looks like for you.
-3. Keep working. TouchGrass reminds you to take a break and tells you when your posture has slipped for a while.
+1. The first time, TouchGrass welcomes you and explains how the camera is used. Click **Get Started**.
+2. Monitoring starts. Sit in view of the camera. **Overview** shows your wellness score, blink rate, posture and the time to your next break.
+3. Optional: open **Posture** and click **Calibrate posture** while sitting comfortably upright, so TouchGrass knows what good posture looks like for you.
+4. Keep working. TouchGrass reminds you to take a break and tells you when your posture has slipped for a while.
 
-Click **Stop monitoring** to turn the camera off.
+Click **Stop monitoring** on the Overview to turn the camera off. **Settings** has the break timing, posture alerts, dark or light appearance and the grass on your desktop.
 
 TouchGrass gives approximate wellness hints. It is not a medical device.
 

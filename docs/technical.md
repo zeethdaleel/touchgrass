@@ -17,7 +17,7 @@ Implemented:
 - **M5:** break reminders and break management: a reminder window, a countdown, and a completed break that reduces the session penalty (see "Break reminders").
 
 - **Posture:** approximate head and shoulder alignment against a personal calibration, as a third wellness indicator (see "Posture monitoring").
-- **Liquid Glass interface:** the screens from the Figma design (Overview, Wellness, Posture, Breaks, Settings, active break, onboarding, menu bar, reminders), working on real data (see "Liquid Glass interface"). It is the default on macOS. Linux keeps the classic window as its default, and `--ui glass` / `--ui classic` choose either anywhere.
+- **Liquid Glass interface:** the screens from the Figma design (Overview, Wellness, Posture, Breaks, Settings, active break, onboarding, menu bar, reminders), working on real data (see "Liquid Glass interface"). It is the default on every system. `--ui classic` opens the original window (which the glass window is built on) as a developer fallback.
 - **Posture correction alerts:** a full-screen reminder with a stick-figure picture when poor posture lasts a few seconds, closing by itself once you sit upright again (see "Posture correction alerts").
 
 Not implemented yet: relative screen-distance estimation (see "Screen distance"), Qur'an Reflection Mode, session history. The break settings, the posture alert settings and the posture calibration are saved locally.
@@ -348,9 +348,9 @@ MediaPipe pulls in `opencv-contrib-python` as a dependency. Having it alongside 
 
 ## Run
 ```bash
-python src/main.py              # Liquid Glass on macOS, the classic window on Linux
+python src/main.py              # the Liquid Glass interface
 python src/main.py --ui glass   # the Liquid Glass interface on any system
-python src/main.py --ui classic # the original window
+python src/main.py --ui classic # the original window (developer fallback)
 python src/main.py --self-check # check the installation, no camera needed
 python src/main.py --overlay    # also show the grass overlay at start-up
 ```
