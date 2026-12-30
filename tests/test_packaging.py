@@ -165,6 +165,20 @@ class BundleCheckTests(unittest.TestCase):
             problems = vb.check_references(b.root)
         self.assertTrue(problems and all("/opt/homebrew/lib/libbad.dylib" in p for p in problems))
 
+    def test_otool_output_of_universal_binaries_is_parsed_without_headers(self):
+        output = (
+            "/Users/runner/x/_objc.cpython-312-darwin.so (architecture x86_64):\n"
+            "\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)\n"
+            "/Users/runner/x/_objc.cpython-312-darwin.so (architecture arm64):\n"
+            "\t/usr/lib/libobjc.A.dylib (compatibility version 1.0.0, current version 228.0.0)\n"
+            "\t@rpath/libswiftCoreMedia.dylib (compatibility version 1.0.0, current version 1.0.0, weak)\n"
+        )
+        self.assertEqual(vb.parse_otool(output), ["/usr/lib/libobjc.A.dylib", "/usr/lib/libobjc.A.dylib", "@rpath/libswiftCoreMedia.dylib"])
+        thin_output = "/a/b/libmediapipe.dylib:\n\t@rpath/libmediapipe.dylib (compatibility version 0.0.0, current version 0.0.0)\n\t/opt/homebrew/lib/libz.dylib (compatibility version 1.0.0)\n"
+        refs = vb.parse_otool(thin_output)
+        self.assertEqual(refs, ["@rpath/libmediapipe.dylib", "/opt/homebrew/lib/libz.dylib"])
+        self.assertEqual([r for r in refs if not r.startswith(vb.ALLOWED_PREFIXES)], ["/opt/homebrew/lib/libz.dylib"])
+
     def test_command_line_reports_failure_and_success(self):
         b = FakeBundle(); self.addCleanup(b.close)
         argv = [str(b.root), "--no-run", "--models-hash-file", str(b.hash_file), "--version", "0.6.0"]

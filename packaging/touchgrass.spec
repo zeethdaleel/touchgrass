@@ -66,11 +66,16 @@ exe = EXE(
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=APP_NAME)
 
 if MACOS:
+    # PyInstaller resolves a relative icon path against this spec's folder, not the working directory,
+    # so always hand it an absolute path.
     icon = os.environ.get("TOUCHGRASS_ICON")
+    icon_path = Path(icon).expanduser().resolve() if icon else None
+    if icon and not icon_path.is_file():
+        raise SystemExit(f"TOUCHGRASS_ICON is set but {icon_path} does not exist")
     app = BUNDLE(
         coll,
         name=f"{APP_NAME}.app",
-        icon=icon if icon and Path(icon).is_file() else None,
+        icon=str(icon_path) if icon_path else None,
         bundle_identifier=BUNDLE_ID,
         version=__version__,
         info_plist={

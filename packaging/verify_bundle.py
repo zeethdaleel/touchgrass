@@ -136,9 +136,19 @@ def external_references(path: Path) -> List[str]:
     """Libraries a Mach-O file loads from outside the bundle (needs ``otool``, so macOS only)."""
     if not shutil.which("otool"):
         return []
-    out = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout.splitlines()[1:]
-    refs = [line.strip().split(" (")[0] for line in out]
-    return [r for r in refs if r and not r.startswith(ALLOWED_PREFIXES)]
+    out = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
+    return [r for r in parse_otool(out) if not r.startswith(ALLOWED_PREFIXES)]
+
+
+def parse_otool(output: str) -> List[str]:
+    """Library paths from ``otool -L`` output. Header lines (the file itself, and one per architecture in
+    a universal binary, such as ``/path/lib.so (architecture arm64):``) end with a colon and are skipped."""
+    refs = []
+    for line in output.splitlines():
+        if not line.strip() or line.rstrip().endswith(":"):
+            continue
+        refs.append(line.strip().split(" (compatibility", 1)[0].split(" (current", 1)[0].strip())
+    return refs
 
 
 def check_references(root: Path) -> List[str]:

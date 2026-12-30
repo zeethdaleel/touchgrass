@@ -93,11 +93,11 @@ jobs:
           echo "dmg=TouchGrass-$VERSION-macos-arm64.dmg" >> "$GITHUB_OUTPUT"
 
       - name: Render the app icon
-        run: python packaging/make_icon.py build/TouchGrass.icns
+        run: python packaging/make_icon.py "$RUNNER_TEMP/TouchGrass.icns"
 
       - name: Build TouchGrass.app
         env:
-          TOUCHGRASS_ICON: build/TouchGrass.icns
+          TOUCHGRASS_ICON: ${{ runner.temp }}/TouchGrass.icns
         run: python -m PyInstaller packaging/touchgrass.spec --noconfirm --clean
 
       - name: Check the unsigned bundle
