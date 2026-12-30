@@ -1,0 +1,4 @@
+#!/bin/sh
+# AppImage entry point: start the bundled TouchGrass with any arguments (for example --self-check).
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/touchgrass/TouchGrass" "$@"

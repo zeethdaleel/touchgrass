@@ -401,8 +401,10 @@ class Row(QFrame):
         text = QVBoxLayout(); text.setSpacing(2)
         self.title = label(title, **{"h2": True}); self.title.setStyleSheet("font-size: 13px;")
         self.detail = label(detail, muted=True)
-        self.detail.setVisible(bool(detail))
         text.addWidget(self.title); text.addWidget(self.detail)
+        if not detail:
+            # Hide only once it has a parent: showing a parentless widget opens it as its own window.
+            self.detail.hide()
         layout.addLayout(text, 1)
         if control is not None:
             layout.addWidget(control, 0, Qt.AlignRight | Qt.AlignVCenter)

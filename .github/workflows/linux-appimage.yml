@@ -1,0 +1,133 @@
+name: Linux AppImage (x86_64)
+
+# Builds TouchGrass as a single AppImage inside an Ubuntu 22.04 container (packaging/linux/docker_build.sh,
+# the same script used locally), then runs it on a virtual X display and on other distributions.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, "linux-*"]
+    tags: ["v*"]
+    paths:
+      - "src/**"
+      - "packaging/**"
+      - "scripts/download_model.py"
+      - ".github/workflows/linux-appimage.yml"
+      - "tests/**"
+  pull_request:
+    paths:
+      - "src/**"
+      - "packaging/**"
+      - ".github/workflows/linux-appimage.yml"
+
+concurrency:
+  group: linux-appimage-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned dependencies (for the tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgles2 libgl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 xvfb >/dev/null
+          bash packaging/linux/install_deps.sh
+
+      - name: Download the MediaPipe models
+        run: python scripts/download_model.py
+
+      - name: Verify the build environment
+        run: python packaging/verify_environment.py --target linux-x86_64
+
+      - name: Run the test suite
+        timeout-minutes: 20
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -X faulthandler -m unittest discover -s tests
+
+      - name: Build the AppImage in Ubuntu 22.04
+        run: packaging/linux/docker_build.sh
+
+      - name: Find the AppImage
+        id: meta
+        run: |
+          VERSION="$(PYTHONPATH=src python -c 'from version import __version__; print(__version__)')"
+          FILE="TouchGrass-$VERSION-linux-x86_64.AppImage"
+          test -x "dist/$FILE"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Run it offscreen
+        run: QT_QPA_PLATFORM=offscreen APPIMAGE_EXTRACT_AND_RUN=1 "dist/${{ steps.meta.outputs.file }}" --self-check
+
+      - name: Run it on an X display (opens the real windows)
+        run: |
+          env -u QT_QPA_PLATFORM QT_QPA_PLATFORM=xcb APPIMAGE_EXTRACT_AND_RUN=1 \
+            xvfb-run -a -s "-screen 0 1920x1080x24" "dist/${{ steps.meta.outputs.file }}" --self-check
+
+      - name: Run it on Debian 12 and Fedora 41
+        run: |
+          for spec in "debian:12|apt-get update -qq && apt-get install -y -qq libgl1 libegl1 libgles2" \
+                      "fedora:41|dnf install -y -q libglvnd-glx libglvnd-egl libglvnd-gles mesa-libEGL mesa-libGL"; do
+            image="${spec%%|*}"; prep="${spec#*|}"
+            echo "::group::$image"
+            docker run --rm -v "$PWD/dist:/a:ro" -e QT_QPA_PLATFORM=offscreen -e APPIMAGE_EXTRACT_AND_RUN=1 "$image" \
+              bash -c "$prep >/dev/null 2>&1; /a/${{ steps.meta.outputs.file }} --self-check"
+            echo "::endgroup::"
+          done
+
+      - name: Write checksum and build information
+        run: |
+          cd dist
+          sha256sum "${{ steps.meta.outputs.file }}" > "${{ steps.meta.outputs.file }}.sha256"
+          {
+            echo "TouchGrass ${{ steps.meta.outputs.version }} for Linux (x86_64 AppImage)"
+            echo "Commit:       $GITHUB_SHA"
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Built in:     Ubuntu 22.04 container (glibc 2.35): runs on Ubuntu 22.04, Debian 12, Fedora 36 or newer"
+            echo "Checked on:   Ubuntu 24.04 (offscreen and X display), Debian 12, Fedora 41 (headless self-check)"
+            echo "Needs:        the system's OpenGL libraries (present on every desktop)"
+          } > BUILD-INFO-linux.txt
+          cat BUILD-INFO-linux.txt
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: TouchGrass-linux-x86_64
+          path: |
+            dist/${{ steps.meta.outputs.file }}
+            dist/${{ steps.meta.outputs.file }}.sha256
+            dist/BUILD-INFO-linux.txt
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Attach the AppImage to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: TouchGrass-linux-x86_64
+          path: release
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/publish_release.sh "$GITHUB_REF_NAME" release/*.AppImage release/*.AppImage.sha256 release/BUILD-INFO-linux.txt

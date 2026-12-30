@@ -1,0 +1,22 @@
+# Exact dependencies for the Linux x86_64 AppImage (Python 3.12). Every package has a manylinux wheel, so
+# nothing is compiled. mediapipe needs glibc 2.28 or newer, so the AppImage is built on Ubuntu 22.04.
+#
+# Install in two steps (packaging/linux/install_deps.sh does this):
+#   pip install -r packaging/requirements-linux.txt
+#   pip install --no-deps mediapipe==1.5.0
+# mediapipe declares a dependency on opencv-contrib-python, whose wheel carries its own copy of Qt that
+# clashes with PyQt5's. The headless build below has no Qt, and TouchGrass uses no OpenCV windows, so
+# mediapipe is installed without its declared dependencies and they are listed here instead.
+PyQt5==5.15.11      # Not 5.15.13: its wheel crashes when any window is shown on X11 (verified).
+PyQt5-Qt5==5.15.19
+PyQt5-sip==12.20.2
+numpy==2.6.0
+opencv-contrib-python-headless==4.13.0.92
+# mediapipe's own dependencies (sounddevice is left out: it is only for audio tasks and needs PortAudio).
+absl-py==2.5.1
+certifi==2026.11.20
+flatbuffers==25.12.19
+matplotlib==3.11.2
+pyinstaller==6.22.3
+# Installed separately with --no-deps:
+# mediapipe==1.5.0

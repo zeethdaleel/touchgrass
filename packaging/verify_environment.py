@@ -1,6 +1,7 @@
 """Check the build environment before packaging. Run inside the virtual environment that PyInstaller will use:
 
     python packaging/verify_environment.py            # on the macOS arm64 runner
+    python packaging/verify_environment.py --target linux-x86_64   # on the Linux AppImage builder
     python packaging/verify_environment.py --any-platform   # development: skip the macOS-only checks
 
 It fails when the installed packages differ from packaging/requirements-macos.txt, when two OpenCV
@@ -19,6 +20,12 @@ from typing import Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 OPENCV_DISTS = ("opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless")
 MACOS_ONLY = ("pyobjc",)
+MEDIAPIPE_VERSION = "1.5.0"
+# target -> (sys.platform, platform.machine(), requirements file in packaging/)
+TARGETS = {
+    "macos-arm64": ("darwin", "arm64", "requirements-macos.txt"),
+    "linux-x86_64": ("linux", "x86_64", "requirements-linux.txt"),
+}
 
 
 def normalise(name: str) -> str:
@@ -85,26 +92,31 @@ def check_models(models_dir: Path, checksum_file: Path) -> List[str]:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--any-platform", action="store_true", help="skip the macOS arm64 platform checks")
+    parser.add_argument("--target", choices=sorted(TARGETS), default="macos-arm64")
+    parser.add_argument("--any-platform", action="store_true", help="skip the operating system and CPU checks")
     args = parser.parse_args(argv)
-    macos = sys.platform == "darwin"
+    system, machine, requirements = TARGETS[args.target]
+    macos = args.target.startswith("macos")
     problems: List[str] = []
     if not args.any_platform:
-        if not macos:
-            problems.append(f"this must run on macOS, not {sys.platform}")
-        elif platform.machine() != "arm64":
-            problems.append(f"this must run on Apple Silicon (arm64), not {platform.machine()}")
+        if sys.platform != system:
+            problems.append(f"the {args.target} build must run on {system}, not {sys.platform}")
+        elif platform.machine() != machine:
+            problems.append(f"the {args.target} build must run on {machine}, not {platform.machine()}")
     if sys.version_info[:2] != (3, 12):
         problems.append(f"Python 3.12 is required for the pinned wheels, found {platform.python_version()}")
     installed = installed_versions()
-    problems += check_pins(parse_requirements(ROOT / "packaging" / "requirements-macos.txt"), installed, macos)
+    pins = parse_requirements(ROOT / "packaging" / requirements)
+    if not macos:
+        pins["mediapipe"] = MEDIAPIPE_VERSION         # Installed with --no-deps, so it is a comment there.
+    problems += check_pins(pins, installed, macos)
     problems += check_opencv(installed)
     problems += check_models(ROOT / "models", ROOT / "packaging" / "models.sha256")
     for problem in problems:
         print(f"FAIL  {problem}")
     if not problems:
         print(f"ok    environment: Python {platform.python_version()}, {platform.system()} {platform.machine()}, "
-              f"{len(parse_requirements(ROOT / 'packaging' / 'requirements-macos.txt'))} pinned packages, models verified")
+              f"{len(pins)} pinned packages ({args.target}), models verified")
     return 1 if problems else 0
 
 

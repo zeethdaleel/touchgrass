@@ -1,6 +1,7 @@
-"""Render the TouchGrass app icon from the logo drawing used in the app. Run on the macOS build machine:
+"""Render the TouchGrass app icon from the logo drawing used in the app.
 
-    python packaging/make_icon.py build/TouchGrass.icns
+    python packaging/make_icon.py build/TouchGrass.icns      # macOS icon set (needs iconutil)
+    python packaging/make_icon.py --png touchgrass.png 256     # one PNG (Linux)
 
 It draws PNGs at the sizes an icon set needs with Qt (no image files are stored in the repository) and
 converts them with Apple's ``iconutil``. Without ``iconutil`` (not macOS) it only writes the PNGs.
@@ -49,5 +50,18 @@ def main(target: str) -> int:
     return 0
 
 
+def write_png(target: str, size: int) -> int:
+    """One square PNG (the Linux AppImage icon)."""
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    Path(target).parent.mkdir(parents=True, exist_ok=True)
+    if not render(size).save(target):
+        print(f"Could not write {target}", file=sys.stderr)
+        return 1
+    print(f"Wrote {target} ({size}x{size})")
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "--png":
+        sys.exit(write_png(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 256))
     sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "build/TouchGrass.icns"))

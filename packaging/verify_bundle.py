@@ -172,11 +172,18 @@ def check_signature(app: Path, require_camera_entitlement: bool) -> List[str]:
     return problems
 
 
-def run_self_check(executable: Path) -> List[str]:
-    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+def run_self_check(executable: Path, native_display: bool = False) -> List[str]:
+    """Run the bundled ``--self-check``. Offscreen by default; with ``native_display`` on the real window
+    system (the macOS window server, or an X display), which is where start-up crashes show."""
+    env = dict(os.environ)
+    if native_display:
+        env.pop("QT_QPA_PLATFORM", None)
+    else:
+        env["QT_QPA_PLATFORM"] = "offscreen"
     result = subprocess.run([str(executable), "--self-check"], capture_output=True, text=True, env=env, timeout=300)
     print(result.stdout.rstrip())
-    return [] if result.returncode == 0 else [f"--self-check failed with exit code {result.returncode}: {result.stderr.strip()[-400:]}"]
+    where = "on the native display" if native_display else "offscreen"
+    return [] if result.returncode == 0 else [f"--self-check {where} failed with exit code {result.returncode}: {result.stderr.strip()[-400:]}"]
 
 
 def main(argv=None) -> int:
@@ -186,6 +193,7 @@ def main(argv=None) -> int:
     parser.add_argument("--version", default=None, help="expected version (default: src/version.py)")
     parser.add_argument("--models-hash-file", type=Path, default=ROOT / "packaging" / "models.sha256")
     parser.add_argument("--no-run", action="store_true", help="skip running the bundled --self-check")
+    parser.add_argument("--native-display", action="store_true", help="run the self-check on the real window system")
     parser.add_argument("--require-signature", action="store_true")
     parser.add_argument("--require-camera-entitlement", action="store_true")
     args = parser.parse_args(argv)
@@ -208,7 +216,7 @@ def main(argv=None) -> int:
         problems += check_signature(app, args.require_camera_entitlement)
     if not args.no_run:
         executable = app / "Contents" / "MacOS" / "TouchGrass" if macos else app / "TouchGrass"
-        problems += run_self_check(executable) if executable.is_file() else [f"cannot run {executable}: not found"]
+        problems += run_self_check(executable, args.native_display) if executable.is_file() else [f"cannot run {executable}: not found"]
     for problem in problems:
         print(f"FAIL  {problem}")
     if not problems:

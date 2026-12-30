@@ -106,6 +106,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python packaging/verify_bundle.py dist/TouchGrass.app
 
+      - name: Open the app's windows on the macOS window server
+        timeout-minutes: 10
+        run: python packaging/verify_bundle.py dist/TouchGrass.app --native-display
+
       - name: Import the Developer ID certificate
         id: cert
         if: env.MACOS_CERTIFICATE != ''
@@ -212,6 +216,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: TouchGrass-macos-arm64
@@ -220,6 +225,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "TouchGrass ${GITHUB_REF_NAME#v}" --notes-file release/BUILD-INFO.txt
-          gh release upload "$GITHUB_REF_NAME" release/*.dmg release/*.sha256 release/BUILD-INFO.txt --repo "$GITHUB_REPOSITORY" --clobber
+          cp release/BUILD-INFO.txt release/BUILD-INFO-macos.txt
+          packaging/publish_release.sh "$GITHUB_REF_NAME" release/*.dmg release/*.dmg.sha256 release/BUILD-INFO-macos.txt

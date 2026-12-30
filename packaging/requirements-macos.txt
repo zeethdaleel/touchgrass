@@ -8,7 +8,7 @@
 #   opencv-contrib   4.13 supports macOS 13 and newer. OpenCV 5.1 needs macOS 15, so it is avoided.
 #   PyQt5            5.15.x has an arm64 wheel; Qt itself comes from PyQt5-Qt5.
 #   PyObjC           camera permission, window vibrancy and overlay window levels (optional at run time).
-PyQt5==5.15.13
+PyQt5==5.15.11      # Not 5.15.13: its wheel crashes when any window is shown on X11 (verified).
 PyQt5-Qt5==5.15.19
 PyQt5-sip==12.20.2
 numpy==2.6.0

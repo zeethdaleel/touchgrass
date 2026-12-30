@@ -228,8 +228,9 @@ class SelfCheckTests(unittest.TestCase):
         from app import selfcheck
         out = io.StringIO()
         self.assertEqual(selfcheck.run(out), 0, out.getvalue())
-        for name in ("Resources", "Libraries", "Detectors", "Qt", "Application"):
+        for name in ("Resources", "Libraries", "Detectors", "Qt", "Application", "Windows"):
             self.assertIn(f"ok    {name}", out.getvalue())
+        self.assertIn("MainWindow", out.getvalue()); self.assertIn("GlassWindow", out.getvalue())
 
     def test_reports_every_failure_and_a_nonzero_exit_code(self):
         from app import selfcheck
@@ -272,6 +273,83 @@ class FrozenPathTests(unittest.TestCase):
                 with self.assertRaises(camera_worker.CameraError) as caught:
                     worker._open_camera()
                 self.assertIn(expected, str(caught.exception))
+
+
+class LinuxPackagingTests(unittest.TestCase):
+    LINUX = PACK / "linux"
+
+    def pins(self, name):
+        return ve.parse_requirements(PACK / name)
+
+    def test_pyqt5_is_pinned_to_the_version_that_does_not_crash_on_x11(self):
+        for name in ("requirements-macos.txt", "requirements-linux.txt"):
+            self.assertEqual(self.pins(name)["pyqt5"], "5.15.11", name)
+        self.assertNotIn("5.15.13", "".join(l.split("#")[0] for l in (PACK / "requirements-macos.txt").read_text().splitlines()))
+
+    def test_linux_uses_headless_opencv_and_installs_mediapipe_without_its_dependencies(self):
+        pins = self.pins("requirements-linux.txt")
+        self.assertIn("opencv-contrib-python-headless", pins)
+        self.assertFalse({"opencv-python", "opencv-contrib-python", "mediapipe"} & set(pins))
+        script = (self.LINUX / "install_deps.sh").read_text()
+        self.assertIn("--no-deps mediapipe==" + ve.MEDIAPIPE_VERSION, script)
+
+    def test_environment_check_knows_both_targets(self):
+        self.assertEqual(ve.TARGETS["linux-x86_64"][:2], ("linux", "x86_64"))
+        self.assertEqual(ve.TARGETS["macos-arm64"][:2], ("darwin", "arm64"))
+        with mock.patch("sys.stdout", io.StringIO()) as out, mock.patch.object(ve, "check_models", return_value=[]), \
+             mock.patch.object(ve, "installed_versions", return_value={}):
+            self.assertEqual(ve.main(["--target", "linux-x86_64", "--any-platform"]), 1)
+        self.assertIn("mediapipe is not installed", out.getvalue())
+
+    def test_desktop_entry_and_entry_point(self):
+        desktop = (self.LINUX / "touchgrass.desktop").read_text()
+        for line in ("Type=Application", "Name=TouchGrass", "Exec=TouchGrass", "Icon=touchgrass", "Terminal=false"):
+            self.assertIn(line, desktop)
+        apprun = self.LINUX / "AppRun"
+        self.assertTrue(os.access(apprun, os.X_OK))
+        self.assertIn('exec "$HERE/usr/lib/touchgrass/TouchGrass" "$@"', apprun.read_text())
+
+    def test_build_scripts_pin_and_verify_their_downloads(self):
+        build = (self.LINUX / "build_appimage.sh").read_text()
+        self.assertRegex(build, r'TOOL_VERSION="\d+\.\d+\.\d+"')
+        self.assertRegex(build, r'TOOL_SHA256="[0-9a-f]{64}"')
+        self.assertIn("sha256sum -c", build)
+        docker = (self.LINUX / "docker_build.sh").read_text()
+        self.assertIn('IMAGE="ubuntu:22.04"', docker)
+        self.assertRegex(docker, r'UV_SHA256="[0-9a-f]{64}"')
+        self.assertIn("--target linux-x86_64", docker)
+        self.assertIn("--exclude=./.venv", docker)
+
+    def test_linux_workflow_builds_in_the_container_and_runs_the_appimage_on_a_display(self):
+        import re
+        text = (ROOT / ".github/workflows/linux-appimage.yml").read_text()
+        self.assertEqual(re.findall(r"^\s*runs-on:\s*(\S+)", text, re.M), ["ubuntu-24.04", "ubuntu-latest"])
+        for needle in ("packaging/linux/docker_build.sh", "xvfb-run", "QT_QPA_PLATFORM=xcb", "--self-check",
+                       "debian:12", "fedora:41", "actions/upload-artifact@", "publish_release.sh", "unittest discover"):
+            self.assertIn(needle, text, needle)
+        self.assertLess(text.index("xvfb-run"), text.index("actions/upload-artifact@"))
+
+    def test_macos_workflow_opens_the_windows_on_the_window_server(self):
+        text = (ROOT / ".github/workflows/macos-dmg.yml").read_text()
+        self.assertIn("verify_bundle.py dist/TouchGrass.app --native-display", text)
+        self.assertLess(text.index("--native-display"), text.index("build_dmg.sh"))
+
+    def test_native_display_self_check_keeps_the_real_platform(self):
+        seen = {}
+        def fake_run(cmd, **kw):
+            seen.update(kw["env"])
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(vb.subprocess, "run", side_effect=fake_run), mock.patch.dict(os.environ, {"QT_QPA_PLATFORM": "xcb"}):
+            vb.run_self_check(Path("/bin/true"), native_display=True)
+            self.assertEqual(seen.get("QT_QPA_PLATFORM"), None)
+            vb.run_self_check(Path("/bin/true"))
+            self.assertEqual(seen.get("QT_QPA_PLATFORM"), "offscreen")
+
+    def test_release_publishing_tolerates_the_other_workflow(self):
+        script = (PACK / "publish_release.sh").read_text()
+        self.assertIn("gh release view", script); self.assertIn("|| gh release view", script)
+        self.assertIn("--clobber", script)
+        self.assertTrue((PACK / "release-notes.md").read_text().count("Open Anyway") == 1)
 
 
 class ConfigurationFilesTests(unittest.TestCase):

@@ -244,6 +244,29 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(c.point_count, 1)
         c.grab()
 
+    def test_building_rows_never_shows_a_window_of_its_own(self):
+        """Regression: Row showed its detail label before it had a parent, so it flashed up as its own window."""
+        from PyQt5.QtCore import QEvent, QObject
+        from ui.glass.widgets import Row
+
+        class ShowSpy(QObject):
+            def __init__(self):
+                super().__init__(); self.windows = []
+            def eventFilter(self, obj, event):
+                if event.type() == QEvent.Show and obj.isWidgetType() and obj.isWindow():
+                    self.windows.append(type(obj).__name__)
+                return False
+
+        spy = ShowSpy(); _app.installEventFilter(spy)
+        try:
+            with_detail, without = Row("Title", "A detail line"), Row("Title")
+        finally:
+            _app.removeEventFilter(spy)
+        self.assertEqual(spy.windows, [])
+        self.assertFalse(with_detail.detail.isHidden()); self.assertTrue(without.detail.isHidden())
+        without.set_detail("now"); self.assertFalse(without.detail.isHidden())
+        without.set_detail(""); self.assertTrue(without.detail.isHidden())
+
     def test_switch_behaves_like_a_checkbox(self):
         s = Switch("x"); seen = []
         s.toggled.connect(seen.append)

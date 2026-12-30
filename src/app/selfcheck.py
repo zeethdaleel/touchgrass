@@ -66,25 +66,58 @@ def _qt() -> str:
     return f"Qt platform '{app.platformName()}' draws widgets"
 
 
+def _windows() -> str:
+    """Open both TouchGrass main windows for real, let them draw, and close them. The camera is not started.
+
+    A crash here would also crash the app at start-up (PyQt5 5.15.13 does on X11), so it must be caught by
+    the build, not by the first user. Settings go to a temporary file, never the user's."""
+    import tempfile
+    from PyQt5.QtCore import QEventLoop, QSettings, QTimer
+    from PyQt5.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    shown = []
+    with tempfile.TemporaryDirectory() as folder:
+        settings = QSettings(f"{folder}/selfcheck.ini", QSettings.IniFormat)
+        from ui.main_window import MainWindow
+        from ui.glass.window import GlassWindow
+        for cls in (MainWindow, GlassWindow):
+            window = cls(settings=settings)
+            window.show()
+            loop = QEventLoop()
+            QTimer.singleShot(400, loop.quit)
+            loop.exec_()
+            if not window.isVisible():
+                raise RuntimeError(f"{cls.__name__} did not become visible")
+            window.grab()
+            shown.append(f"{cls.__name__} {window.width()}x{window.height()}")
+            window.shutdown()
+            window.close()
+            window.deleteLater()
+        app.processEvents()
+    return f"opened and closed on '{app.platformName()}': " + ", ".join(shown)
+
+
 CHECKS: List[Check] = [
     ("Resources", _models),
     ("Libraries", _imports),
     ("Detectors", _detectors),
     ("Qt", _qt),
     ("Application", _application_modules),
+    ("Windows", _windows),
 ]
 
 
 def run(out=sys.stdout) -> int:
     from version import __version__
     print(f"TouchGrass {__version__} self-check on {platform.system()} {platform.machine()}, "
-          f"Python {platform.python_version()}, frozen={bool(getattr(sys, 'frozen', False))}", file=out)
+          f"Python {platform.python_version()}, frozen={bool(getattr(sys, 'frozen', False))}", file=out, flush=True)
     failures = 0
     for name, check in CHECKS:
+        print(f"  ..    {name}", file=out, flush=True)   # So a crash (which skips Python) shows the step it was in.
         try:
-            print(f"  ok    {name}: {check()}", file=out)
+            print(f"  ok    {name}: {check()}", file=out, flush=True)
         except Exception as error:      # Report every failure, not just the first.
             failures += 1
-            print(f"  FAIL  {name}: {type(error).__name__}: {error}", file=out)
+            print(f"  FAIL  {name}: {type(error).__name__}: {error}", file=out, flush=True)
     print("Self-check passed." if not failures else f"Self-check failed ({failures}).", file=out)
     return 1 if failures else 0

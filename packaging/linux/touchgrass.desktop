@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TouchGrass
+GenericName=Screen wellness
+Comment=Blink, posture and break reminders using your webcam, processed on this computer
+Exec=TouchGrass
+Icon=touchgrass
+Terminal=false
+Categories=Utility;
+Keywords=wellness;break;posture;blink;webcam;
+StartupWMClass=TouchGrass
