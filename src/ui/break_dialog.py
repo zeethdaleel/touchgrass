@@ -75,7 +75,9 @@ class BreakDialog(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_StyledBackground, True)  # Needed for the frame drawn by the stylesheet.
         self.setStyleSheet(_STYLE)
-        self.setFixedWidth(_WIDTH_PX)
+        # At least the designed width, wider when the buttons need it (wide system fonts or large text).
+        self.setMinimumWidth(_WIDTH_PX)
+        self.setMaximumWidth(_WIDTH_PX * 2)
         self._mode = self.MODE_NONE
 
         brand = QLabel("TouchGrass")
@@ -230,16 +232,28 @@ class BreakDialog(QWidget):
         self._pages.setCurrentWidget(page)
 
     # --- Showing -------------------------------------------------------------
-    def present(self) -> None:
-        """Show the window in the top-right corner, above other windows, without taking focus."""
+    def _fit_and_place(self) -> None:
+        """Size the window to its contents (at least the designed width) and put it in the top-right corner."""
         self.adjustSize()
+        layout = self.layout()
+        layout.activate()
+        needed = max(layout.totalMinimumSize().width(), layout.totalSizeHint().width())
+        if self.width() < needed:
+            self.resize(min(needed, self.maximumWidth()), self.height())
         screen = QGuiApplication.primaryScreen()
         if screen is not None:
             area = screen.availableGeometry()
             margin = config.BREAK_WINDOW_MARGIN_PX
             self.move(area.right() - self.width() - margin + 1, area.top() + margin)
+
+    def present(self) -> None:
+        """Show the window in the top-right corner, above other windows, without taking focus."""
+        self._fit_and_place()
         if not self.isVisible():
             self.show()
+            # Before its first show Qt leaves the page's widgets out of the size, so a wide font could clip
+            # the buttons. Fit again now, in the same event-loop pass, before anything is drawn.
+            self._fit_and_place()
         from system import services
         services().prepare_reminder_window(self)
         self.raise_()

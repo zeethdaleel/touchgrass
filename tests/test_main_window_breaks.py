@@ -430,6 +430,25 @@ class _ClockedMonitor:
 
 class DialogLayoutTests(unittest.TestCase):
     """Every page of the reminder window fits its contents. Also run with QT_QPA_PLATFORM=xcb."""
+    def test_wide_system_fonts_do_not_clip_the_buttons(self):
+        """Regression: with DejaVu Sans 12 pt (Ubuntu's default) 'Remind Me Later (5 min)' was cut off."""
+        from PyQt5.QtGui import QFont, QFontInfo
+        original = _app.font()
+        for size in (12, 16):
+            font = QFont("DejaVu Sans"); font.setPointSizeF(size)
+            if QFontInfo(font).family() != "DejaVu Sans":
+                self.skipTest("DejaVu Sans is not installed")
+            _app.setFont(font)
+            try:
+                with self.subTest(size=size):
+                    self.test_no_page_has_overlapping_or_clipped_widgets()
+                    dialog = BreakDialog()
+                    dialog.show_reminder(120, 5.0, 5.0); dialog.present()
+                    self.assertGreaterEqual(dialog.width(), 420)
+                    dialog.hide_dialog(); dialog.close()
+            finally:
+                _app.setFont(original)
+
 
     def test_no_page_has_overlapping_or_clipped_widgets(self):
         from PyQt5.QtWidgets import QLabel, QProgressBar, QPushButton
