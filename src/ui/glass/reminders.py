@@ -27,8 +27,12 @@ QProgressBar::chunk {{ background: {t.positive}; border-radius: 3px; }}
 def style_reminders(window) -> None:
     """Apply the current theme to the break dialog and the posture alert card.
     The window calls this again whenever the theme changes."""
+    from PyQt5 import sip
     t = theme.current()
     dialog = window._break_controller.dialog
-    dialog.setStyleSheet(break_dialog_style(t))
-    dialog.setAttribute(Qt.WA_TranslucentBackground, True)
-    window._alert_controller.window.card.set_palette_tokens(t)
+    if not sip.isdeleted(dialog):
+        dialog.setStyleSheet(break_dialog_style(t))
+        dialog.setAttribute(Qt.WA_TranslucentBackground, True)
+    card = window._alert_controller.window.card
+    if not sip.isdeleted(card):                 # Deleted once the window has shut down.
+        card.set_palette_tokens(t)

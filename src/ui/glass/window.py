@@ -440,6 +440,11 @@ class GlassWindow(MainWindow):
         QApplication.quit()
 
     def shutdown(self) -> None:
+        # Stop following theme changes: shutting down deletes the reminder windows this would restyle.
+        try:
+            theme._manager.changed.disconnect(self._apply_theme)
+        except TypeError:
+            pass                                    # Already disconnected (shutdown runs more than once).
         bar = getattr(self, "_menu_bar", None)
         if bar is not None:
             bar.shutdown()

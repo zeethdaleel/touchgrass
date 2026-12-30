@@ -402,6 +402,23 @@ class WindowTests(GlassCase):
         self.assertIn(theme.LIGHT.ink, self.w.styleSheet())
         self.w.grab()
 
+    def test_changing_the_theme_after_a_window_shut_down_is_safe(self):
+        """Regression (seen on macOS CI): a shut-down window stayed subscribed to theme changes and touched
+        its deleted posture-alert card, which aborted the process."""
+        other = GlassWindow(settings=self.q, clock=self.clock)
+        other.shutdown()
+        from PyQt5.QtCore import QEvent
+        _app.sendPostedEvents(None, QEvent.DeferredDelete)   # Run the pending deleteLater() calls now.
+        hooks = []
+        old_hook = sys.excepthook
+        sys.excepthook = lambda *exc: hooks.append(exc)
+        try:
+            theme.set_theme("light"); theme.set_theme("dark")
+        finally:
+            sys.excepthook = old_hook
+        self.assertEqual(hooks, [], [str(h[1]) for h in hooks])
+        other.close()
+
     def test_theme_is_restored_on_the_next_launch(self):
         self.q.setValue("appearance/theme", "light"); self.q.sync()
         w2 = GlassWindow(settings=self.q, clock=self.clock)
