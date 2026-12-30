@@ -13,6 +13,12 @@ name: macOS DMG (Apple Silicon)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Apple Silicon runner pool (try another when GitHub has no capacity on one)"
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26, macos-14]
   push:
     branches: [main, "macos-*"]
     tags: ["v*"]
@@ -38,7 +44,9 @@ permissions:
 jobs:
   build:
     name: Build DMG (arm64)
-    runs-on: macos-15            # Apple Silicon (M-series). The Intel runner is intentionally not used.
+    # Apple Silicon (M-series) only; the Intel runners are intentionally not used. A manual run can pick another
+    # Apple Silicon pool, because GitHub sometimes has no capacity on one of them.
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     env:
       MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}

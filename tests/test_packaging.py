@@ -392,9 +392,11 @@ class ConfigurationFilesTests(unittest.TestCase):
     def test_workflow_builds_on_macos_arm_only_and_uploads_the_dmg(self):
         import re
         text = (ROOT / ".github/workflows/macos-dmg.yml").read_text()
-        labels = re.findall(r"^\s*runs-on:\s*(\S+)", text, re.M)
-        self.assertEqual(labels, ["macos-15", "ubuntu-latest"])          # The build, then the release upload.
-        self.assertNotIn("-intel", " ".join(labels))
+        labels = re.findall(r"^\s*runs-on:\s*(.+)$", text, re.M)
+        self.assertEqual(labels, ["${{ inputs.runner || 'macos-15' }}", "ubuntu-latest"])   # The build, then the release.
+        choices = re.search(r"options:\s*\[([^\]]*)\]", text).group(1).replace(" ", "").split(",")
+        self.assertEqual(choices[0], "macos-15")
+        self.assertTrue(all(c.startswith("macos-") and "intel" not in c for c in choices), choices)
         self.assertNotIn("universal2", text)
         self.assertIn("workflow_dispatch:", text)
         for needle in ("actions/setup-python@", "actions/upload-artifact@", "verify_environment.py", "touchgrass.spec",
